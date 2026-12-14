@@ -45,7 +45,7 @@ fn main() {
                         let _ = handle.emit("telemetry", &f);
                         sync_hardware_leds(&st, &f);
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(16));
+                    std::thread::sleep(std::time::Duration::from_millis(30));
                 }
             });
             // Hot-plug watcher: (re)connect the Launchkey whenever it appears.

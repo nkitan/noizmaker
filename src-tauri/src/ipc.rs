@@ -291,10 +291,9 @@ pub fn export_master(state: State<'_, AppState>, path: String) -> Result<(), Str
 
 #[tauri::command]
 pub fn audio_settings(state: State<'_, AppState>) -> Value {
-    let s = state.settings.lock().unwrap().clone();
     let sr = state.host.sample_rate() as u32;
     let dev = state.host.device_name();
-    json!({ "devices": crate::audio_host::list_output_devices(), "device": dev, "deviceId": dev, "deviceName": dev, "sampleRate": sr, "bufferSize": s.buffer_size, "sampleRates": [44100, 48000], "bufferSizes": [64, 128, 256, 512] })
+    json!({ "devices": crate::audio_host::list_output_devices(), "device": dev, "deviceId": dev, "deviceName": dev, "sampleRate": sr, "bufferSize": state.host.buffer_size(), "sampleRates": [44100, 48000], "bufferSizes": [256, 512, 1024, 2048] })
 }
 
 #[tauri::command]

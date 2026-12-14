@@ -83,12 +83,14 @@ struct StartInfo {
     fwd_tx: mpsc::Sender<EngineRequest>,
     sample_rate: f32,
     device_name: String,
+    buffer_size: u32,
 }
 
 struct HandleInner {
     fwd_tx: Option<mpsc::Sender<EngineRequest>>,
     sample_rate: f32,
     device_name: String,
+    buffer_size: u32,
 }
 
 /// Send+Sync handle shared with Tauri state and MIDI mapping threads.
@@ -113,6 +115,7 @@ impl AudioHostHandle {
                 fwd_tx: None,
                 sample_rate: 48000.0,
                 device_name: String::new(),
+                buffer_size: 1024,
             }),
             recorder,
         })
@@ -139,6 +142,7 @@ impl AudioHostHandle {
         g.fwd_tx = Some(info.fwd_tx);
         g.sample_rate = info.sample_rate;
         g.device_name = info.device_name;
+        g.buffer_size = info.buffer_size;
         Ok(())
     }
     pub fn stop(&self) {
@@ -157,6 +161,9 @@ impl AudioHostHandle {
     }
     pub fn sample_rate(&self) -> f32 {
         self.inner.lock().map(|g| g.sample_rate).unwrap_or(48000.0)
+    }
+    pub fn buffer_size(&self) -> u32 {
+        self.inner.lock().map(|g| g.buffer_size).unwrap_or(1024)
     }
     pub fn device_name(&self) -> String {
         self.inner
@@ -273,7 +280,7 @@ fn negotiate(
             // fixed buffers; enforce a sane floor there. ASIO/other hosts keep
             // the requested size.
             let floor = if cfg!(target_os = "linux") {
-                if device_name == "default" { 512 } else { 256 }
+                if device_name == "default" { 1024 } else { 512 }
             } else { 32 };
             let buf = want_buf.max(floor).clamp((*min).max(32), (*max).max(*min));
             BufferSize::Fixed(buf)
@@ -392,7 +399,8 @@ fn build_stream(
         _ => return Err(format!("unsupported output format {format:?}")),
     }?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok((stream, StartInfo { fwd_tx, sample_rate, device_name }))
+    let buffer_size = match config.buffer_size { BufferSize::Fixed(n) => n, BufferSize::Default => 0 };
+    Ok((stream, StartInfo { fwd_tx, sample_rate, device_name, buffer_size }))
 }
 
 pub fn list_output_devices() -> Vec<String> {
