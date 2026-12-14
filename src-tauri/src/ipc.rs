@@ -160,6 +160,9 @@ pub fn send_command(state: State<'_, AppState>, cmd: Value) -> Result<(), String
         _ => {}
     }
     send(&state, json_to_command(&cmd)?);
+    if std::env::var_os("NOIZMAKER_CMD_LOG").is_some() {
+        eprintln!("[cmd] {}", cmd);
+    }
     Ok(())
 }
 

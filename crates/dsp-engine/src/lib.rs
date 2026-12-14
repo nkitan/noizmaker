@@ -94,35 +94,56 @@ pub struct MasterEngine {
     max_loop_frames: usize,
 }
 
+/// Must mirror `PARAM_DEFS` defaults in `src/store/useStudioStore.ts`: the UI
+/// pushes every param on mount, but the engine is audible before that happens
+/// (and in headless/slow-webview starts), so the two must agree.
 const fn default_params() -> [f32; 45] {
     let mut p = [0.0f32; 45];
     p[pidx(ParamId::Osc1Wave)] = 0.0;
     p[pidx(ParamId::Osc1Level)] = 0.8;
     p[pidx(ParamId::Osc2Wave)] = 1.0;
-    p[pidx(ParamId::Osc2Level)] = 0.0;
-    p[pidx(ParamId::Osc2DetuneCents)] = 0.0;
+    p[pidx(ParamId::Osc2Level)] = 0.45;
+    p[pidx(ParamId::Osc2DetuneCents)] = 7.0;
+    p[pidx(ParamId::SubLevel)] = 0.25;
+    p[pidx(ParamId::NoiseLevel)] = 0.05;
     p[pidx(ParamId::MasterTune)] = 0.0;
-    p[pidx(ParamId::FilterCutoff)] = 0.75;
-    p[pidx(ParamId::FilterResonance)] = 0.2;
+    p[pidx(ParamId::Glide)] = 0.0;
+    p[pidx(ParamId::FilterCutoff)] = 0.72;
+    p[pidx(ParamId::FilterResonance)] = 0.35;
+    p[pidx(ParamId::FilterDrive)] = 0.15;
     p[pidx(ParamId::FilterMix)] = 1.0;
     p[pidx(ParamId::AmpAttack)] = 0.01;
     p[pidx(ParamId::AmpDecay)] = 0.25;
-    p[pidx(ParamId::AmpSustain)] = 0.8;
-    p[pidx(ParamId::AmpRelease)] = 0.3;
+    p[pidx(ParamId::AmpSustain)] = 0.65;
+    p[pidx(ParamId::AmpRelease)] = 0.35;
     p[pidx(ParamId::ModAttack)] = 0.02;
     p[pidx(ParamId::ModDecay)] = 0.3;
-    p[pidx(ParamId::ModEnvAmount)] = 0.3;
-    p[pidx(ParamId::Lfo1Rate)] = 1.5;
+    p[pidx(ParamId::ModSustain)] = 0.0;
+    p[pidx(ParamId::ModRelease)] = 0.3;
+    p[pidx(ParamId::ModEnvAmount)] = 0.45;
+    p[pidx(ParamId::Lfo1Rate)] = 2.0;
+    p[pidx(ParamId::Lfo1Amount)] = 0.1;
+    p[pidx(ParamId::Lfo2Rate)] = 5.5;
+    p[pidx(ParamId::Lfo2Amount)] = 0.0;
+    p[pidx(ParamId::ChorusMix)] = 0.12;
     p[pidx(ParamId::DelayTimeBeats)] = 0.75;
     p[pidx(ParamId::DelayFeedback)] = 0.35;
-    p[pidx(ParamId::DelayMix)] = 0.25;
+    p[pidx(ParamId::DelayMix)] = 0.18;
     p[pidx(ParamId::ReverbSize)] = 0.5;
-    p[pidx(ParamId::ReverbMix)] = 0.2;
+    p[pidx(ParamId::ReverbMix)] = 0.22;
     p[pidx(ParamId::SynthLevel)] = 0.8;
     p[pidx(ParamId::SynthPan)] = 0.0;
+    p[pidx(ParamId::SampleStart)] = 0.0;
+    p[pidx(ParamId::SampleEnd)] = 1.0;
+    p[pidx(ParamId::SamplePitch)] = 0.0;
+    p[pidx(ParamId::SampleAttack)] = 0.0;
+    p[pidx(ParamId::SampleRelease)] = 0.1;
+    p[pidx(ParamId::SamplePan)] = 0.0;
+    p[pidx(ParamId::SampleGain)] = 0.9;
+    p[pidx(ParamId::SampleMode)] = 0.0;
     p[pidx(ParamId::Swing)] = 0.0;
     p[pidx(ParamId::MasterGain)] = 0.8;
-    p[pidx(ParamId::Tempo)] = 120.0;
+    p[pidx(ParamId::Tempo)] = 122.0;
     p
 }
 
