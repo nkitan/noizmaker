@@ -9,9 +9,9 @@ pub struct Pad {
     pub choke_group: u8,
     pub start: f32,   // 0..1 fraction
     pub end: f32,     // 0..1 fraction
-    pub pitch: f32,   // 0..1 -> -24..+24 st
-    pub attack: f32,  // 0..1
-    pub release: f32, // 0..1
+    pub pitch: f32,   // semitones (-24..+24)
+    pub attack: f32,  // seconds
+    pub release: f32, // seconds
     pub pan: f32,     // 0..1
     pub gain: f32,    // 0..1
     pub mode: u32,    // PlayMode as int
@@ -33,7 +33,7 @@ impl Default for Pad {
             choke_group: 0,
             start: 0.0,
             end: 1.0,
-            pitch: 0.5,
+            pitch: 0.0,
             attack: 0.0,
             release: 0.15,
             pan: 0.5,
@@ -114,7 +114,7 @@ impl Sampler {
         let dir_reverse = mode == 3; // PlayMode::Reverse
         let (s, e) = self.region(pad);
         let p = &mut self.pads[pad];
-        let pitch_st = (p.pitch.clamp(0.0, 1.0) - 0.5) * 48.0;
+        let pitch_st = p.pitch.clamp(-24.0, 24.0);
         p.ratio = (2.0f32).powf(pitch_st / 12.0) * note_ratio;
         p.pos = if dir_reverse { e - 1.0 } else { s };
         if p.pos < s {
@@ -224,8 +224,8 @@ impl Sampler {
             let (rs, re) = self.region(pi);
             let region_len = (re - rs).max(1.0);
             // envelope
-            let atk_t = 0.001 * (500.0f32).powf(attack.clamp(0.0, 1.0));
-            let rel_t = 0.005 * (1000.0f32).powf(release_p.clamp(0.0, 1.0));
+            let atk_t = attack.clamp(0.001, 2.0); // seconds
+            let rel_t = release_p.clamp(0.005, 4.0); // seconds
             let mut env = env0;
             if releasing {
                 env -= 1.0 / (rel_t * sr).max(1.0);

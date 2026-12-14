@@ -78,8 +78,8 @@ impl Fx {
         self.ch_wr = (self.ch_wr + 1) % self.ch_r.len();
         let cmix = p[26].clamp(0.0, 1.0) * 0.7;
 
-        // --- ping-pong delay: param 0..1 -> 0.125..4 beats exp, tempo synced ---
-        let beats = 0.125 * (32.0f32).powf(p[27].clamp(0.0, 1.0));
+        // --- ping-pong delay: param is beats (0.03..4), tempo synced ---
+        let beats = p[27].clamp(0.03, 4.0);
         let spb = sr * 60.0 / bpm.max(20.0);
         let delay_samp = ((beats * spb) as usize).clamp(1, self.dl_len - 1);
         let fb = p[28].clamp(0.0, 0.95) * 0.85;

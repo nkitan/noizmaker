@@ -100,26 +100,26 @@ const fn default_params() -> [f32; 45] {
     p[pidx(ParamId::Osc1Level)] = 0.8;
     p[pidx(ParamId::Osc2Wave)] = 1.0;
     p[pidx(ParamId::Osc2Level)] = 0.0;
-    p[pidx(ParamId::Osc2DetuneCents)] = 0.5;
-    p[pidx(ParamId::MasterTune)] = 0.5;
+    p[pidx(ParamId::Osc2DetuneCents)] = 0.0;
+    p[pidx(ParamId::MasterTune)] = 0.0;
     p[pidx(ParamId::FilterCutoff)] = 0.75;
     p[pidx(ParamId::FilterResonance)] = 0.2;
     p[pidx(ParamId::FilterMix)] = 1.0;
-    p[pidx(ParamId::AmpAttack)] = 0.02;
-    p[pidx(ParamId::AmpDecay)] = 0.3;
+    p[pidx(ParamId::AmpAttack)] = 0.01;
+    p[pidx(ParamId::AmpDecay)] = 0.25;
     p[pidx(ParamId::AmpSustain)] = 0.8;
-    p[pidx(ParamId::AmpRelease)] = 0.2;
+    p[pidx(ParamId::AmpRelease)] = 0.3;
     p[pidx(ParamId::ModAttack)] = 0.02;
     p[pidx(ParamId::ModDecay)] = 0.3;
     p[pidx(ParamId::ModEnvAmount)] = 0.3;
-    p[pidx(ParamId::Lfo1Rate)] = 0.3;
-    p[pidx(ParamId::DelayTimeBeats)] = 0.5;
+    p[pidx(ParamId::Lfo1Rate)] = 1.5;
+    p[pidx(ParamId::DelayTimeBeats)] = 0.75;
     p[pidx(ParamId::DelayFeedback)] = 0.35;
     p[pidx(ParamId::DelayMix)] = 0.25;
     p[pidx(ParamId::ReverbSize)] = 0.5;
     p[pidx(ParamId::ReverbMix)] = 0.2;
     p[pidx(ParamId::SynthLevel)] = 0.8;
-    p[pidx(ParamId::SynthPan)] = 0.5;
+    p[pidx(ParamId::SynthPan)] = 0.0;
     p[pidx(ParamId::Swing)] = 0.0;
     p[pidx(ParamId::MasterGain)] = 0.8;
     p[pidx(ParamId::Tempo)] = 120.0;
@@ -387,7 +387,7 @@ impl MasterEngine {
                         ParamId::SamplePitch => p.pitch = v,
                         ParamId::SampleAttack => p.attack = v,
                         ParamId::SampleRelease => p.release = v,
-                        ParamId::SamplePan => p.pan = v,
+                        ParamId::SamplePan => p.pan = (v.clamp(-1.0, 1.0) + 1.0) * 0.5,
                         ParamId::SampleGain => p.gain = v,
                         ParamId::SampleMode => p.mode = (v.round() as i32).clamp(0, 3) as u32,
                         _ => {}
@@ -635,7 +635,7 @@ impl MasterEngine {
             let p = self.cur;
             let synth_mono = self.synth.tick(&p, self.sr);
             let slevel = p[pidx(ParamId::SynthLevel)].clamp(0.0, 1.5);
-            let spang = p[pidx(ParamId::SynthPan)].clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
+            let spang = (p[pidx(ParamId::SynthPan)].clamp(-1.0, 1.0) + 1.0) * 0.5 * std::f32::consts::FRAC_PI_2;
             let syn_l = synth_mono * slevel * spang.cos();
             let syn_r = synth_mono * slevel * spang.sin();
 

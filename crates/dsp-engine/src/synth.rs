@@ -114,8 +114,9 @@ fn next_white(rng: &mut u32) -> f32 {
     (x as i32 as f32) / 2147483648.0
 }
 
-fn env_inc(v: f32, sr: f32, min_t: f32, decades_t: f32) -> f32 {
-    let t = min_t * decades_t.powf(v.clamp(0.0, 1.0)); // seconds
+fn env_inc(v_secs: f32, sr: f32, min_t: f32, _decades_t: f32) -> f32 {
+    // Param values are real seconds (UI/engine contract).
+    let t = v_secs.clamp(min_t, 10.0);
     1.0 / (t * sr).max(1.0)
 }
 
@@ -132,8 +133,8 @@ impl Synth {
     }
 
     pub fn note_on(&mut self, note: u8, velocity: u8, p: &[f32; 45], sr: f32) {
-        let tune_cents = (p[7] - 0.5) * 200.0;
-        let midi = note as f32 + tune_cents / 100.0;
+        // MasterTune is in semitones (-12..+12).
+        let midi = note as f32 + p[7].clamp(-12.0, 12.0);
         let tgt = (440.0 * (2.0f32).powf((midi - 69.0) / 12.0)).clamp(10.0, sr * 0.45);
         // steal: prefer oldest released, else oldest overall; else free slot
         let mut idx: Option<usize> = None;
@@ -208,9 +209,9 @@ impl Synth {
 
     /// Render one sample. `p` = smoothed params. Returns stereo before pan.
     pub fn tick(&mut self, p: &[f32; 45], sr: f32) -> f32 {
-        // global LFOs (rate 0..1 -> 0.05..20 Hz exp)
-        let r1 = 0.05 * (400.0f32).powf(p[22].clamp(0.0, 1.0));
-        let r2 = 0.05 * (400.0f32).powf(p[24].clamp(0.0, 1.0));
+        // LFO rates are Hz (0.05..20).
+        let r1 = p[22].clamp(0.05, 20.0);
+        let r2 = p[24].clamp(0.05, 20.0);
         self.lfo1_ph = (self.lfo1_ph + r1 / sr).rem_euclid(1.0);
         self.lfo2_ph = (self.lfo2_ph + r2 / sr).rem_euclid(1.0);
         let lfo1 = (self.lfo1_ph * std::f32::consts::TAU).sin();
@@ -221,7 +222,7 @@ impl Synth {
         let qinv = 1.43 * (0.04f32).powf(res); // Chamberlin damping 1/Q
         let mix = p[12].clamp(0.0, 1.0);
         let drive = 1.0 + p[11].clamp(0.0, 1.0) * 3.0;
-        let det_cents = (p[4] - 0.5) * 200.0;
+        let det_cents = p[4].clamp(-100.0, 100.0); // Osc2DetuneCents in cents
         let det_ratio = (2.0f32).powf(det_cents / 1200.0);
         let glide_v = p[8].clamp(0.0, 1.0);
         let glide_sec = glide_v * glide_v * 1.0;
