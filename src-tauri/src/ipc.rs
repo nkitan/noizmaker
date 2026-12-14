@@ -1,14 +1,14 @@
 //! Tauri commands. Wire format is the JSON union documented in src/lib/tauriBridge.ts.
 
-use crate::audio_host::{AudioHost, AudioSettings};
+use crate::audio_host::{AudioHostHandle, AudioSettings};
 use crate::storage;
 use protocol::{AudioCommand, ChannelSource, LooperAction, ParamId, Project};
 use serde_json::{json, Value};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use tauri::State;
 
 pub struct AppState {
-    pub host: Mutex<Option<AudioHost>>,
+    pub host: Arc<AudioHostHandle>,
     pub midi: Mutex<Option<midi_mk4::Launchkey>>,
     pub midi_mode: Mutex<String>,
     pub sample_names: Mutex<Vec<String>>,
@@ -17,11 +17,7 @@ pub struct AppState {
 }
 
 pub fn send(state: &AppState, cmd: AudioCommand) {
-    if let Ok(hg) = state.host.lock() {
-        if let Some(h) = hg.as_ref() {
-            let _ = h.cmd_tx.send(cmd);
-        }
-    }
+    state.host.send_cmd(cmd);
 }
 
 fn parse_param(s: &str) -> Option<ParamId> {
@@ -35,7 +31,7 @@ fn parse_param(s: &str) -> Option<ParamId> {
                     if c == '_' {
                         up = true;
                     } else if up {
-                        out.extend(c.to_ascii_uppercase());
+                        out.push(c.to_ascii_uppercase());
                         up = false;
                     } else {
                         out.push(c);
@@ -169,45 +165,30 @@ pub fn send_command(state: State<'_, AppState>, cmd: Value) -> Result<(), String
 
 #[tauri::command]
 pub fn get_project(state: State<'_, AppState>) -> Result<Project, String> {
-    let hg = state.host.lock().map_err(|e| e.to_string())?;
-    let h = hg.as_ref().ok_or("audio not running")?;
-    let mut p = {
-        let e = h.engine.lock().map_err(|e| e.to_string())?;
-        e.snapshot_project()
-    };
+    let mut p = state.host.snapshot_project()?;
     p.sample_names = state.sample_names.lock().unwrap().clone();
     Ok(p)
 }
 
 #[tauri::command]
 pub fn apply_project(state: State<'_, AppState>, project: Project) -> Result<(), String> {
-    let hg = state.host.lock().map_err(|e| e.to_string())?;
-    let h = hg.as_ref().ok_or("audio not running")?;
-    {
-        let mut e = h.engine.lock().map_err(|e| e.to_string())?;
-        e.apply_project(&project);
-    }
-    *state.sample_names.lock().unwrap() = project.sample_names.clone();
+    let names = project.sample_names.clone();
+    state.host.apply_project(project);
+    *state.sample_names.lock().unwrap() = names;
     Ok(())
 }
 
 #[tauri::command]
 pub fn save_project(state: State<'_, AppState>, path: String) -> Result<(), String> {
     let p = get_project(state.clone())?;
-    let (samples, sr) = {
-        let hg = state.host.lock().map_err(|e| e.to_string())?;
-        let h = hg.as_ref().ok_or("audio not running")?;
-        let e = h.engine.lock().map_err(|e| e.to_string())?;
-        let mut v = Vec::new();
-        for pad in 0..16 {
-            if let Some(buf) = e.pad_buffer(pad) {
-                let name = p.sample_names.get(pad).cloned().unwrap_or_default();
-                v.push((pad, buf, name));
-            }
+    let mut samples = Vec::new();
+    for pad in 0..16 {
+        if let Some(buf) = state.host.pad_buffer(pad)? {
+            let name = p.sample_names.get(pad).cloned().unwrap_or_default();
+            samples.push((pad, buf, name));
         }
-        drop(e);
-        (v, h.sample_rate as u32)
-    };
+    }
+    let sr = state.host.sample_rate() as u32;
     storage::save_project(std::path::Path::new(&path), &p, &samples, sr)
 }
 
@@ -216,10 +197,7 @@ pub fn open_project(state: State<'_, AppState>, path: String) -> Result<Project,
     let dir = std::path::Path::new(&path);
     let (project, base) = storage::load_project(dir)?;
     apply_project(state.clone(), project.clone())?;
-    let sr = {
-        let hg = state.host.lock().unwrap();
-        hg.as_ref().map(|h| h.sample_rate).unwrap_or(48000.0)
-    };
+    let sr = state.host.sample_rate();
     for (pad, name) in project.sample_names.iter().enumerate() {
         if name.is_empty() {
             continue;
@@ -241,12 +219,10 @@ pub fn open_project(state: State<'_, AppState>, path: String) -> Result<Project,
 
 #[tauri::command]
 pub fn load_sample(state: State<'_, AppState>, pad: usize, path: String) -> Result<(), String> {
-    let sr = {
-        let hg = state.host.lock().map_err(|e| e.to_string())?;
-        hg.as_ref()
-            .map(|h| h.sample_rate)
-            .ok_or("audio not running")?
-    };
+    if !state.host.is_running() {
+        return Err("audio not running".into());
+    }
+    let sr = state.host.sample_rate();
     let data = storage::load_wav(std::path::Path::new(&path), sr)?;
     let name = std::path::Path::new(&path)
         .file_name()
@@ -273,10 +249,7 @@ pub fn get_pad_peaks(
     pad: usize,
     points: usize,
 ) -> Result<Vec<f32>, String> {
-    let hg = state.host.lock().map_err(|e| e.to_string())?;
-    let h = hg.as_ref().ok_or("audio not running")?;
-    let e = h.engine.lock().map_err(|e| e.to_string())?;
-    match e.pad_buffer(pad) {
+    match state.host.pad_buffer(pad)? {
         Some(b) => Ok(storage::peaks(&b, points.max(1))),
         None => Ok(vec![]),
     }
@@ -284,45 +257,32 @@ pub fn get_pad_peaks(
 
 #[tauri::command]
 pub fn export_loop(state: State<'_, AppState>, track: usize, path: String) -> Result<(), String> {
-    let hg = state.host.lock().map_err(|e| e.to_string())?;
-    let h = hg.as_ref().ok_or("audio not running")?;
-    let (data, sr) = {
-        let e = h.engine.lock().map_err(|e| e.to_string())?;
-        e.looper_track_data(track).ok_or("empty track")?
-    };
+    let (data, sr) = state.host.looper_track_data(track)?.ok_or("empty track")?;
     storage::write_wav(std::path::Path::new(&path), &data, sr as u32)
 }
 
 #[tauri::command]
 pub fn start_master_recording(state: State<'_, AppState>) -> Result<(), String> {
-    let hg = state.host.lock().map_err(|e| e.to_string())?;
-    let h = hg.as_ref().ok_or("audio not running")?;
-    h.recorder.start(h.sample_rate);
+    state.host.recorder.start(state.host.sample_rate());
     Ok(())
 }
 
 #[tauri::command]
 pub fn stop_master_recording(state: State<'_, AppState>, path: String) -> Result<(), String> {
-    let hg = state.host.lock().map_err(|e| e.to_string())?;
-    let h = hg.as_ref().ok_or("audio not running")?;
-    let data = h.recorder.stop_take();
-    let sr = h.sample_rate as u32;
-    drop(hg);
+    let data = state.host.recorder.stop_take();
+    let sr = state.host.sample_rate() as u32;
     storage::write_wav(std::path::Path::new(&path), &data, sr)
 }
 
 /// First call starts master recording; next call stops and writes the WAV.
 #[tauri::command]
 pub fn export_master(state: State<'_, AppState>, path: String) -> Result<(), String> {
-    let hg = state.host.lock().map_err(|e| e.to_string())?;
-    let h = hg.as_ref().ok_or("audio not running")?;
-    if !h.recorder.is_recording() {
-        h.recorder.start(h.sample_rate);
+    if !state.host.recorder.is_recording() {
+        state.host.recorder.start(state.host.sample_rate());
         return Ok(());
     }
-    let data = h.recorder.stop_take();
-    let sr = h.sample_rate as u32;
-    drop(hg);
+    let data = state.host.recorder.stop_take();
+    let sr = state.host.sample_rate() as u32;
     if data.is_empty() {
         return Err("nothing recorded yet — recording started, press Export again".into());
     }
@@ -332,13 +292,8 @@ pub fn export_master(state: State<'_, AppState>, path: String) -> Result<(), Str
 #[tauri::command]
 pub fn audio_settings(state: State<'_, AppState>) -> Value {
     let s = state.settings.lock().unwrap().clone();
-    let (sr, dev) = match state.host.lock() {
-        Ok(hg) => hg
-            .as_ref()
-            .map(|h| (h.sample_rate as u32, h.device_name.clone()))
-            .unwrap_or((s.sample_rate, String::new())),
-        Err(_) => (s.sample_rate, String::new()),
-    };
+    let sr = state.host.sample_rate() as u32;
+    let dev = state.host.device_name();
     json!({ "devices": crate::audio_host::list_output_devices(), "device": dev, "deviceId": dev, "deviceName": dev, "sampleRate": sr, "bufferSize": s.buffer_size, "sampleRates": [44100, 48000], "bufferSizes": [64, 128, 256, 512] })
 }
 
@@ -355,13 +310,8 @@ pub fn set_audio_settings(
         buffer_size,
     };
     *state.settings.lock().unwrap() = settings.clone();
-    let mut hg = state.host.lock().map_err(|e| e.to_string())?;
-    if let Some(mut old) = hg.take() {
-        old.stop();
-    }
-    let (ptx, prx) = rtrb::RingBuffer::<protocol::TelemetryFrame>::new(256).split();
-    let host = AudioHost::start(settings, ptx)?;
-    *hg = Some(host);
+    let (ptx, prx) = rtrb::RingBuffer::<protocol::TelemetryFrame>::new(256);
+    state.host.start(settings, ptx)?;
     *state.telemetry_rx.lock().unwrap() = Some(prx);
     Ok(())
 }
@@ -377,13 +327,10 @@ pub fn hardware_status(state: State<'_, AppState>) -> Value {
 pub fn connect_hardware(state: State<'_, AppState>) -> Result<Value, String> {
     // MIDI driver pushes into the same mpsc the host forwarder drains:
     let (midi_tx, midi_rx) = mpsc::channel::<AudioCommand>();
-    let host_tx = {
-        let hg = state.host.lock().map_err(|e| e.to_string())?;
-        hg.as_ref().ok_or("audio not running")?.cmd_tx.clone()
-    };
+    let host = state.host.clone();
     std::thread::spawn(move || {
         while let Ok(c) = midi_rx.recv() {
-            let _ = host_tx.send(c);
+            host.send_cmd(c);
         }
     });
     let driver = midi_mk4::Launchkey::connect(midi_tx)?;

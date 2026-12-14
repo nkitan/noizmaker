@@ -21,9 +21,23 @@ struct Voice {
 }
 impl Default for Voice {
     fn default() -> Self {
-        Self { active: false, note: 0, vel: 0.0, age: 0, stage: 0, amp: 0.0, modenv: 0.0,
-            ph1: 0.0, ph2: 0.0, subph: 0.0, freq: 440.0, freq_tgt: 440.0, pink: 0.0,
-            svf_low: 0.0, svf_band: 0.0 }
+        Self {
+            active: false,
+            note: 0,
+            vel: 0.0,
+            age: 0,
+            stage: 0,
+            amp: 0.0,
+            modenv: 0.0,
+            ph1: 0.0,
+            ph2: 0.0,
+            subph: 0.0,
+            freq: 440.0,
+            freq_tgt: 440.0,
+            pink: 0.0,
+            svf_low: 0.0,
+            svf_band: 0.0,
+        }
     }
 }
 
@@ -37,22 +51,41 @@ pub struct Synth {
 }
 
 fn polyblep(t: f32, dt: f32) -> f32 {
-    if dt <= 0.0 { return 0.0; }
-    if t < dt { let x = t / dt; 2.0 * x - x * x - 1.0 }
-    else if t > 1.0 - dt { let x = (t - 1.0) / dt; x * x + 2.0 * x + 1.0 }
-    else { 0.0 }
+    if dt <= 0.0 {
+        return 0.0;
+    }
+    if t < dt {
+        let x = t / dt;
+        2.0 * x - x * x - 1.0
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) / dt;
+        x * x + 2.0 * x + 1.0
+    } else {
+        0.0
+    }
 }
 
 fn osc(wave: u32, ph: f32, dt: f32) -> f32 {
     match wave % 4 {
         0 => (ph * std::f32::consts::TAU).sin(),
-        1 => { let s = 2.0 * ph - 1.0; s - polyblep(ph, dt) } // saw
-        2 => { // square
+        1 => {
+            let s = 2.0 * ph - 1.0;
+            s - polyblep(ph, dt)
+        } // saw
+        2 => {
+            // square
             let s = if ph < 0.5 { 1.0 } else { -1.0 };
             s + polyblep(ph, dt) - polyblep((ph - 0.5).rem_euclid(1.0), dt)
         }
-        _ => { // triangle: BLEP-free piecewise, continuous by construction
-            if ph < 0.25 { 4.0 * ph } else if ph < 0.75 { 2.0 - 4.0 * ph } else { -4.0 + 4.0 * ph }
+        _ => {
+            // triangle: BLEP-free piecewise, continuous by construction
+            if ph < 0.25 {
+                4.0 * ph
+            } else if ph < 0.75 {
+                2.0 - 4.0 * ph
+            } else {
+                -4.0 + 4.0 * ph
+            }
         }
     }
 }
@@ -60,7 +93,9 @@ fn osc(wave: u32, ph: f32, dt: f32) -> f32 {
 fn next_white(rng: &mut u32) -> f32 {
     // xorshift32, mapped to [-1,1)
     let mut x = if *rng == 0 { 0x9E3779B9 } else { *rng };
-    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
     *rng = x;
     (x as i32 as f32) / 2147483648.0
 }
@@ -72,8 +107,14 @@ fn env_inc(v: f32, sr: f32, min_t: f32, decades_t: f32) -> f32 {
 
 impl Synth {
     pub fn new() -> Self {
-        Self { voices: [Voice::default(); 16], age_counter: 0, lfo1_ph: 0.0, lfo2_ph: 0.0,
-            rng: 0x2545F491, active_count: 0 }
+        Self {
+            voices: [Voice::default(); 16],
+            age_counter: 0,
+            lfo1_ph: 0.0,
+            lfo2_ph: 0.0,
+            rng: 0x2545F491,
+            active_count: 0,
+        }
     }
 
     pub fn note_on(&mut self, note: u8, velocity: u8, p: &[f32; 45], sr: f32) {
@@ -86,9 +127,18 @@ impl Synth {
         let mut best_rel: Option<usize> = None;
         let mut best_rel_age = u32::MAX;
         for (i, v) in self.voices.iter().enumerate() {
-            if !v.active { idx = Some(i); break; }
-            if v.age < best_age { best_age = v.age; idx = Some(i); }
-            if v.stage == 4 && v.age < best_rel_age { best_rel_age = v.age; best_rel = Some(i); }
+            if !v.active {
+                idx = Some(i);
+                break;
+            }
+            if v.age < best_age {
+                best_age = v.age;
+                idx = Some(i);
+            }
+            if v.stage == 4 && v.age < best_rel_age {
+                best_rel_age = v.age;
+                best_rel = Some(i);
+            }
         }
         let i = best_rel.or(idx).unwrap_or(0);
         self.age_counter = self.age_counter.wrapping_add(1).max(1);
@@ -103,10 +153,17 @@ impl Synth {
         v.amp = 0.0;
         v.modenv = 0.0;
         v.freq_tgt = tgt;
-        if glide < 0.02 || !v.active || v.ph1 == 0.0 { v.freq = tgt; } else { v.freq = old_freq.max(1.0); }
+        if glide < 0.02 || !v.active || v.ph1 == 0.0 {
+            v.freq = tgt;
+        } else {
+            v.freq = old_freq.max(1.0);
+        }
         // fresh phase only if slot was silent (avoids click on retrigger of held voice handled by env reset)
-        v.ph1 = 0.0; v.ph2 = 0.0; v.subph = 0.0;
-        v.svf_low = 0.0; v.svf_band = 0.0;
+        v.ph1 = 0.0;
+        v.ph2 = 0.0;
+        v.subph = 0.0;
+        v.svf_low = 0.0;
+        v.svf_band = 0.0;
         let _ = sr;
     }
 
@@ -119,10 +176,19 @@ impl Synth {
     }
 
     pub fn all_off(&mut self) {
-        for v in self.voices.iter_mut() { if v.active { v.stage = 4; } }
+        for v in self.voices.iter_mut() {
+            if v.active {
+                v.stage = 4;
+            }
+        }
     }
     pub fn panic(&mut self) {
-        for v in self.voices.iter_mut() { v.active = false; v.stage = 0; v.amp = 0.0; v.modenv = 0.0; }
+        for v in self.voices.iter_mut() {
+            v.active = false;
+            v.stage = 0;
+            v.amp = 0.0;
+            v.modenv = 0.0;
+        }
         self.active_count = 0;
     }
 
@@ -145,7 +211,11 @@ impl Synth {
         let det_ratio = (2.0f32).powf(det_cents / 1200.0);
         let glide_v = p[8].clamp(0.0, 1.0);
         let glide_sec = glide_v * glide_v * 1.0;
-        let glide_coef = if glide_sec > 0.001 { 1.0 - (-1.0 / (glide_sec * sr)).exp() } else { 1.0 };
+        let glide_coef = if glide_sec > 0.001 {
+            1.0 - (-1.0 / (glide_sec * sr)).exp()
+        } else {
+            1.0
+        };
 
         let atk = env_inc(p[13], sr, 0.001, 2000.0);
         let dec = env_inc(p[14], sr, 0.001, 2000.0);
@@ -163,24 +233,53 @@ impl Synth {
         for vi in 0..16 {
             // split borrow: take voice copy-ish via index access inline
             let v = &mut self.voices[vi];
-            if !v.active || v.stage == 0 { continue; }
+            if !v.active || v.stage == 0 {
+                continue;
+            }
             count += 1;
             // envelopes
             match v.stage {
-                1 => { v.amp += atk; v.modenv += matk;
-                    if v.amp >= 1.0 { v.amp = 1.0; v.stage = 2; }
-                    if v.modenv >= 1.0 { v.modenv = 1.0; } }
-                2 => { // linear decay toward sustain
+                1 => {
+                    v.amp += atk;
+                    v.modenv += matk;
+                    if v.amp >= 1.0 {
+                        v.amp = 1.0;
+                        v.stage = 2;
+                    }
+                    if v.modenv >= 1.0 {
+                        v.modenv = 1.0;
+                    }
+                }
+                2 => {
+                    // linear decay toward sustain
                     v.amp = (v.amp - dec).max(sus);
                     v.modenv = (v.modenv - mdec).max(msus);
-                    if v.amp <= sus + 1e-6 { v.stage = 3; } }
-                3 => { v.amp = sus; v.modenv = msus; }
-                4 => { v.amp -= rel; v.modenv -= mrel;
-                    if v.amp <= 0.0 && v.modenv <= 0.0 { v.active = false; v.stage = 0; v.amp = 0.0; v.modenv = 0.0; continue; }
-                    v.amp = v.amp.max(0.0); v.modenv = v.modenv.max(0.0); }
+                    if v.amp <= sus + 1e-6 {
+                        v.stage = 3;
+                    }
+                }
+                3 => {
+                    v.amp = sus;
+                    v.modenv = msus;
+                }
+                4 => {
+                    v.amp -= rel;
+                    v.modenv -= mrel;
+                    if v.amp <= 0.0 && v.modenv <= 0.0 {
+                        v.active = false;
+                        v.stage = 0;
+                        v.amp = 0.0;
+                        v.modenv = 0.0;
+                        continue;
+                    }
+                    v.amp = v.amp.max(0.0);
+                    v.modenv = v.modenv.max(0.0);
+                }
                 _ => continue,
             }
-            if !v.active { continue; }
+            if !v.active {
+                continue;
+            }
             v.freq += (v.freq_tgt - v.freq) * glide_coef;
             let f1 = v.freq;
             let f2 = (f1 * det_ratio).min(sr * 0.45);
