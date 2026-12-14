@@ -22,7 +22,7 @@ export function AudioSettingsDialog() {
         <select value={audio.inputDevice} onChange={e => void setAudio({ inputDevice: e.target.value })} className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs">
           {inputs.map(d => <option key={d} value={d}>{d}</option>)}</select></div>
       <div className="flex items-center justify-between gap-3"><span className="text-[11px] font-semibold tracking-wide text-zinc-400">SAMPLE RATE</span><Seg options={[44100, 48000, 96000]} value={audio.sampleRate} onChange={v => void setAudio({ sampleRate: v })} /></div>
-      <div className="flex items-center justify-between gap-3"><span className="text-[11px] font-semibold tracking-wide text-zinc-400">BUFFER SIZE</span><Seg options={[64, 128, 256, 512]} value={audio.bufferSize} onChange={v => void setAudio({ bufferSize: v })} suffix=" spl" /></div>
+      <div className="flex items-center justify-between gap-3"><span className="text-[11px] font-semibold tracking-wide text-zinc-400">BUFFER SIZE</span><Seg options={[256, 512, 1024, 2048]} value={audio.bufferSize} onChange={v => void setAudio({ bufferSize: v })} suffix=" spl" /></div>
       <Separator />
       <div>
         <div className="mb-1 flex justify-between text-[11px] text-zinc-400"><span>CPU LOAD</span><span className="font-mono">{(cpu * 100).toFixed(0)}%</span></div>
