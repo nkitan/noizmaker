@@ -12,6 +12,7 @@ import { ChannelRack } from "@/components/sequencer/ChannelRack";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { isTauri } from "@/lib/tauriBridge";
+import { isSynthWindow, synthWindowOpen } from "@/lib/synthWindow";
 import { Keyboard, Box, ChevronDown, ChevronUp } from "lucide-react";
 
 const PIANO_MAP: Record<string, number> = {
@@ -57,13 +58,51 @@ function ShortcutsCard() {
   </Card>;
 }
 
+function usePadFileDrop() {
+  React.useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | undefined;
+    (async () => {
+      try {
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        unlisten = await getCurrentWebview().onDragDropEvent(e => {
+          if (e.payload.type !== "drop") return;
+          const files = (e.payload as { paths?: string[] }).paths ?? [];
+          const wav = files.find(f => /\.(wav|aiff?|flac|mp3|ogg)$/i.test(f)) ?? files[0];
+          if (!wav) return;
+          const st = useStudio.getState();
+          void st.loadPadPath(st.selectedPad, wav);
+        });
+      } catch { /* drag-drop unavailable */ }
+    })();
+    return () => { unlisten?.(); };
+  }, []);
+}
+
 export default function App() {
   const init = useStudio(s => s.init); const mode = useStudio(s => s.mode); const hw = useStudio(s => s.hardware);
+  const synthDetached = isSynthWindow();
+  const [synthOpen, setSynthOpen] = React.useState(false);
+  React.useEffect(() => {
+    if (synthDetached || !isTauri()) return;
+    let alive = true;
+    const poll = async () => { const open = await synthWindowOpen(); if (alive) setSynthOpen(open); };
+    void poll();
+    const id = window.setInterval(() => void poll(), 2000);
+    return () => { alive = false; window.clearInterval(id); };
+  }, [synthDetached]);
   const [deckOpen, setDeckOpen] = React.useState(false);
   const playing = useStudio(s => s.playing); const t = useStudio(s => s.telemetry); const bpm = useStudio(s => s.bpm);
   React.useEffect(() => { init(); }, [init]);
   useKeyboard();
+  usePadFileDrop();
   const tauri = isTauri();
+  if (synthDetached) {
+    return <div className="flex h-screen flex-col overflow-y-auto bg-zinc-950 p-3 text-zinc-200">
+      <SynthRack />
+      <p className="mt-2 text-center font-mono text-[10px] text-zinc-600">Detached synth window — same engine &amp; hardware as the main window. Close to reattach.</p>
+    </div>;
+  }
   return <div className="flex h-screen flex-col bg-zinc-950 text-zinc-200">
     <TransportBar />
     {!tauri && <div className="flex items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-200/90">
@@ -90,7 +129,8 @@ export default function App() {
         {mode === "looper" && <><LooperDeck /><PadGrid /><WaveformEditor /></>}
         {mode === "sampler" && <><PadGrid /><WaveformEditor /><LooperDeck /></>}
         {mode === "sequencer" && <><ChannelRack /><PadGrid compact /></>}
-        <SynthRack />
+        {!synthOpen && <SynthRack />}
+        {synthOpen && <div className="rounded-md border border-zinc-800 bg-zinc-900/60 px-3 py-2 font-mono text-[11px] text-zinc-400">Synth is open in its detached window — close that window to reattach it here.</div>}
       </main>
       <aside className="hidden w-[288px] shrink-0 space-y-3 overflow-y-auto border-l border-zinc-800 bg-panel/60 p-3 lg:block">
         <HardwareStatus />

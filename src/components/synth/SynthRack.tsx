@@ -4,7 +4,8 @@ import { PianoKeys } from "./PianoKeys";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/utils";
-import { AudioWaveform } from "lucide-react";
+import { AudioWaveform, ExternalLink, X } from "lucide-react";
+import { isSynthWindow, openSynthWindow, closeSynthWindow } from "@/lib/synthWindow";
 
 const WAVES = ["SIN", "SAW", "SQR", "TRI"];
 function WaveSelect({ paramId, label }: { paramId: string; label: string }) {
@@ -38,7 +39,11 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 export function SynthRack() {
   return <Card className="overflow-hidden">
     <CardHeader className="py-1.5"><CardTitle className="flex items-center gap-2"><AudioWaveform className="h-3.5 w-3.5 text-amber-400" /> Synth Rack — dual osc · filter · env · LFO · FX</CardTitle>
-      <span className="font-mono text-[10px] text-zinc-600">drag knob vertical · Shift = fine · dbl-click reset</span></CardHeader>
+      <span className="font-mono text-[10px] text-zinc-600">drag knob vertical · Shift = fine · dbl-click reset</span>
+      {isSynthWindow()
+        ? <button type="button" onClick={() => void closeSynthWindow()} title="Close synth window (reattach in main window)" className="hw-btn inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-200"><X className="h-3 w-3" /> Close</button>
+        : <button type="button" onClick={() => void openSynthWindow()} title="Open synth in a separate floating window" className="hw-btn inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-200"><ExternalLink className="h-3 w-3" /> Detach synth</button>}
+    </CardHeader>
     <CardContent className="p-0">
       <div className="flex flex-wrap items-stretch divide-x divide-zinc-800/60">
         <Section title="OSCILLATORS">

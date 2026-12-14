@@ -14,6 +14,8 @@ export type Command =
   | { type: "setTempo"; bpm: number }
   | { type: "triggerPad"; pad: number; velocity: number }
   | { type: "releasePad"; pad: number }
+  | { type: "selectPad"; pad: number }
+  | { type: "clearPad"; pad: number }
   | { type: "loadSample"; pad: number; path: string }
   | { type: "looper"; track: number; action: string }
   | { type: "armResample"; pad: number; bars: number }
@@ -25,7 +27,7 @@ export type Command =
   | { type: "setChannelSource"; channel: number; source: string }
   | { type: "clearPattern"; pattern: number }
   | { type: "setMode"; mode: string }
-  | { type: "syncHardwareSeq"; channel: number; pattern: number }
+  | { type: "syncHardwareSeq"; channel: number; pattern: number; seqEnabled?: boolean }
   | { type: "panic" }
   | { type: "getProject" }
   | { type: "saveProject"; path: string }
@@ -75,6 +77,7 @@ function normalizeTelemetry(p?: Record<string, unknown> | null): Telemetry {
       return Array.isArray(notes) && len !== undefined ? notes.slice(0, len) : undefined;
     })(),
     padActiveMask: typeof p?.pad_active_mask === "number" ? p.pad_active_mask : undefined,
+    padLoaded: (() => { const v = (p?.pad_loaded ?? p?.padLoaded) as unknown; return Array.isArray(v) ? v.map(x => Boolean(x)) : undefined; })(),
     seqChannel: typeof p?.seq_selected_channel === "number" ? p.seq_selected_channel : undefined,
     seqPattern: typeof p?.seq_active_pattern === "number" ? p.seq_active_pattern : undefined,
     seqSteps: Array.isArray(p?.seq_steps) ? (p.seq_steps as number[]) : undefined,
@@ -93,10 +96,15 @@ export async function sendCommand(cmd: Command): Promise<unknown> {
       if (cmd.type === "setAudioSettings") return await invoke("set_audio_settings", { sampleRate: cmd.sampleRate, bufferSize: cmd.bufferSize, device: cmd.deviceId && cmd.deviceId !== "default" ? cmd.deviceId : undefined });
       if (cmd.type === "loadSample") return await invoke("load_sample", { pad: cmd.pad, path: cmd.path });
       if (cmd.type === "setMode") return await invoke("set_mode", { mode: cmd.mode });
-      if (cmd.type === "syncHardwareSeq") return await invoke("sync_hardware_sequencer", { channel: cmd.channel, pattern: cmd.pattern });
+      if (cmd.type === "syncHardwareSeq") return await invoke("sync_hardware_sequencer", { channel: cmd.channel, pattern: cmd.pattern, seqEnabled: cmd.seqEnabled });
       await invoke("send_command", { cmd });
       return undefined;
-    } catch { return undefined; }
+    } catch (e) {
+      // Sample-load failures must reach the store (was: silent no-op while
+      // the UI optimistically marked the pad loaded -- pads appeared dead).
+      if (cmd.type === "loadSample") throw e;
+      return undefined;
+    }
   }
   // demo
   switch (cmd.type) {

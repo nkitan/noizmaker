@@ -5,7 +5,7 @@ export type Telemetry = {
   rmsL: number; rmsR: number; peakL: number; peakR: number; cpu: number; voices: number;
   looperStates: string[]; looperPhase: number[]; currentStep: number; resamplingPad: number; selectedPad: number; songStep?: number;
   // Hardware/UI mirroring (present in desktop telemetry; absent in demo)
-  params?: number[]; activeNotes?: number[]; padActiveMask?: number;
+  params?: number[]; activeNotes?: number[]; padActiveMask?: number; padLoaded?: boolean[];
   seqChannel?: number; seqPattern?: number; seqSteps?: number[];
 };
 export type SeqLike = {
