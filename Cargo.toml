@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["crates/protocol", "crates/dsp-engine", "crates/midi-mk4", "src-tauri"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rtrb = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
