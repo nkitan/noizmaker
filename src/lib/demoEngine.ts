@@ -4,6 +4,9 @@ export type Telemetry = {
   playing: boolean; bpm: number; bar: number; beat: number; step16: number;
   rmsL: number; rmsR: number; peakL: number; peakR: number; cpu: number; voices: number;
   looperStates: string[]; looperPhase: number[]; currentStep: number; resamplingPad: number; selectedPad: number; songStep?: number;
+  // Hardware/UI mirroring (present in desktop telemetry; absent in demo)
+  params?: number[]; activeNotes?: number[]; padActiveMask?: number;
+  seqChannel?: number; seqPattern?: number; seqSteps?: number[];
 };
 export type SeqLike = {
   enabled: boolean; length: number; bpm: number; swing: number; playing: boolean;

@@ -12,6 +12,7 @@ export function PadGrid({ compact = false }: { compact?: boolean }) {
   const selectPad = useStudio(s => s.selectPad); const loadPadFile = useStudio(s => s.loadPadFile);
   const clearPad = useStudio(s => s.clearPad); const armResample = useStudio(s => s.armResample);
   const resamplingPad = useStudio(s => s.telemetry.resamplingPad);
+  const padActiveMask = useStudio(s => s.telemetry.padActiveMask ?? 0);
   const fileRef = React.useRef<HTMLInputElement>(null); const loadFor = React.useRef<number>(0);
   const [hot, setHot] = React.useState<number | null>(null);
 
@@ -31,7 +32,7 @@ export function PadGrid({ compact = false }: { compact?: boolean }) {
     <CardContent className="p-2">
       <div className="grid grid-cols-8 gap-1.5">
         {pads.map((p, i) => {
-          const isHot = hot === i; const isSel = selectedPad === i; const isRes = resamplingPad === i;
+          const isHot = hot === i || ((padActiveMask >> i) & 1) === 1; const isSel = selectedPad === i; const isRes = resamplingPad === i;
           return <div key={i} className={cn("group relative rounded-md border p-1.5 text-left transition-colors", isSel ? "border-amber-400 ring-1 ring-amber-400/60" : "border-zinc-800", isRes ? "border-red-400" : "")}
             style={{ background: `linear-gradient(160deg, ${p.loaded ? p.color + "33" : "#1c1c1f"}, #141416 70%)` }}>
             <button className={cn("hw-pad flex w-full flex-col items-center justify-center rounded-lg border border-black/70", compact ? "h-12" : "h-[62px]", isHot && "pad-active")}
