@@ -113,8 +113,46 @@ export const useStudio = create<State>((set, get) => {
       if (bridgeInited) return; bridgeInited = true;
       Object.entries(get().params).forEach(([k, v]) => { demoEngine.params[k] = v; void sendCommand({ type: "setParam", param: k, value: v }); });
       initBridge({
-        onTelemetry: t => { const s = get(); if (t.bpm && Math.abs(t.bpm - s.bpm) > .5 && !s.playing) { /* keep UI bpm */ }
-          set({ telemetry: t, looperTracks: t.looperStates.map((st, i) => ({ state: st, phase: t.looperPhase[i] ?? 0 })) }); },
+        onTelemetry: t => {
+          const s = get();
+          const patch: Partial<State> = {
+            telemetry: t,
+            looperTracks: t.looperStates.map((st, i) => ({ state: st, phase: t.looperPhase[i] ?? 0 })),
+            playing: t.playing,
+          };
+          if (t.bpm) patch.bpm = Math.round(t.bpm);
+          // Hardware/UI mirroring (desktop telemetry only; demo leaves these undefined)
+          if (t.params) {
+            const params = { ...s.params };
+            PARAM_DEFS.forEach((d, i) => {
+              const v = t.params![i];
+              if (typeof v === "number" && Number.isFinite(v)) params[d.id] = clamp(v, d.min, d.max);
+            });
+            patch.params = params;
+            patch.bpm = Math.round(t.bpm || s.bpm);
+            patch.swing = params.swing; patch.masterGain = params.master_gain;
+          }
+          if (t.activeNotes) patch.activeNotes = t.activeNotes.filter(n => n >= 0 && n <= 127);
+          if (t.seqChannel !== undefined) patch.selectedChannel = t.seqChannel;
+          if (t.seqPattern !== undefined) patch.activePattern = t.seqPattern;
+          if (t.seqSteps && t.seqSteps.length === 8) {
+            const pat = t.seqPattern ?? s.activePattern;
+            const chn = t.seqChannel ?? s.selectedChannel;
+            const cur = s.patterns[pat]?.[chn];
+            if (cur) {
+              let changed = false;
+              const steps = cur.steps.map((st, i) => {
+                const on = ((t.seqSteps![i >> 3] >> (i & 7)) & 1) === 1;
+                if (on !== st.active) changed = true;
+                return on === st.active ? st : { ...st, active: on };
+              });
+              if (changed) {
+                patch.patterns = s.patterns.map((p, pi) => pi !== pat ? p : p.map((c, ci) => ci !== chn ? c : { ...c, steps }));
+              }
+            }
+          }
+          set(patch);
+        },
         getSequencer: () => { const s = get(); return { enabled: s.seqEnabled, length: s.seqLength, bpm: s.bpm, swing: s.swing, playing: s.playing, channels: s.patterns[s.activePattern].map(c => ({ source: c.source, steps: c.steps })) }; },
         onPadPeaks: (pad, peaks, name) => set(st => { const pads = [...st.pads]; pads[pad] = { ...pads[pad], loaded: true, name: name || pads[pad].name }; const pp = [...st.padPeaks]; pp[pad] = peaks; return { pads, padPeaks: pp }; }),
       });
@@ -143,11 +181,11 @@ export const useStudio = create<State>((set, get) => {
     looperAction: (track, action) => { void sendCommand({ type: "looper", track, action }); if (!isTauri()) setTimeout(() => { /* telemetry drives state */ }, 50); },
     toggleSeq: on => { const v = on ?? !get().seqEnabled; set({ seqEnabled: v }); void sendCommand({ type: "sequencerToggle", enabled: v }); },
     setSeqLength: n => { const v = clamp(n, 1, 64); set({ seqLength: v }); void sendCommand({ type: "sequencerLength", steps: v }); },
-    selectPattern: p => { set({ activePattern: clamp(p, 0, 7) }); void sendCommand({ type: "selectPattern", pattern: p }); },
-    selectChannel: c => { set({ selectedChannel: c }); void sendCommand({ type: "selectChannel", channel: c }); },
+    selectPattern: p => { set({ activePattern: clamp(p, 0, 7) }); void sendCommand({ type: "selectPattern", pattern: p }); void sendCommand({ type: "syncHardwareSeq", channel: get().selectedChannel, pattern: clamp(p, 0, 7) }); },
+    selectChannel: c => { set({ selectedChannel: c }); void sendCommand({ type: "selectChannel", channel: c }); void sendCommand({ type: "syncHardwareSeq", channel: c, pattern: get().activePattern }); },
     setChannelSource: (c, src) => { set(s => { const patterns = s.patterns.map((pat, pi) => pi === s.activePattern ? pat.map((ch, ci) => ci === c ? { ...ch, source: src } : ch) : pat); return { patterns }; }); void sendCommand({ type: "setChannelSource", channel: c, source: src }); },
     setStep: (c, sIdx, patch) => { set(s => { const patterns = s.patterns.map((pat, pi) => pi !== s.activePattern ? pat : pat.map((ch, ci) => ci !== c ? ch : { ...ch, steps: ch.steps.map((st, si) => si === sIdx ? { ...st, ...patch } : st) })); return { patterns, selectedStep: { channel: c, step: sIdx } }; });
-      const st = get().patterns[get().activePattern][c].steps[sIdx]; void sendCommand({ type: "sequencerStep", channel: c, step: sIdx, active: st.active, velocity: st.velocity, note: st.note, probability: st.probability }); },
+      const st = get().patterns[get().activePattern][c].steps[sIdx]; void sendCommand({ type: "sequencerStep", channel: c, step: sIdx, active: st.active, velocity: st.velocity, note: st.note, probability: st.probability }); void sendCommand({ type: "syncHardwareSeq", channel: c, pattern: get().activePattern }); },
     clearPattern: () => { const p = get().activePattern; set(s => ({ patterns: s.patterns.map((pat, pi) => pi === p ? pat.map(ch => ({ ...ch, steps: mkSteps() })) : pat) })); void sendCommand({ type: "clearPattern", pattern: p }); },
     setHardware: h => set({ hardware: h }),
     setAudioSettings: async patch => { const r = await sendCommand({ type: "setAudioSettings", ...patch }) as AudioSettings | undefined; if (r) set({ audioSettings: { ...get().audioSettings, ...r } }); else set(s => ({ audioSettings: { ...s.audioSettings, ...patch } })); },

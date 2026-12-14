@@ -355,6 +355,32 @@ pub fn set_mode(state: State<'_, AppState>, mode: String) -> Result<(), String> 
     Ok(())
 }
 
+/// Keep the driver's selected-channel + step mirror in sync with the UI's
+/// sequencer selection (hardware pad toggles edit this channel's steps).
+#[tauri::command]
+pub fn sync_hardware_sequencer(
+    state: State<'_, AppState>,
+    channel: usize,
+    pattern: usize,
+) -> Result<(), String> {
+    let proj = state.host.snapshot_project()?;
+    if let Ok(mut g) = state.midi.lock() {
+        if let Some(d) = g.as_mut() {
+            d.set_selected_channel(channel);
+            if let Some(steps) = proj
+                .patterns
+                .get(pattern)
+                .and_then(|p| p.get(channel))
+            {
+                for (i, st) in steps.iter().take(64).enumerate() {
+                    d.sync_step_mirror(i, st.active);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn set_pad_leds(state: State<'_, AppState>, leds: Vec<Value>) -> Result<(), String> {
     // leds: [{"palette":u8,"channel":u8} x16] — called by telemetry sync task in main.rs normally;

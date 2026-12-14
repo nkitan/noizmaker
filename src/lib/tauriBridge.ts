@@ -25,6 +25,7 @@ export type Command =
   | { type: "setChannelSource"; channel: number; source: string }
   | { type: "clearPattern"; pattern: number }
   | { type: "setMode"; mode: string }
+  | { type: "syncHardwareSeq"; channel: number; pattern: number }
   | { type: "panic" }
   | { type: "getProject" }
   | { type: "saveProject"; path: string }
@@ -67,6 +68,16 @@ function normalizeTelemetry(p?: Record<string, unknown> | null): Telemetry {
     looperPhase: arr("looperPhase", arr("looper_phase", Array(8).fill(0))) as number[],
     currentStep: n("currentStep", n("current_step", -1)), resamplingPad: n("resamplingPad", n("resampling_pad", -1)),
     selectedPad: n("selectedPad", n("selected_pad")),
+    params: Array.isArray(p?.params) ? (p.params as number[]) : undefined,
+    activeNotes: (() => {
+      const notes = (p?.active_notes ?? p?.activeNotes) as number[] | undefined;
+      const len = typeof p?.active_notes_len === "number" ? p.active_notes_len : notes?.length;
+      return Array.isArray(notes) && len !== undefined ? notes.slice(0, len) : undefined;
+    })(),
+    padActiveMask: typeof p?.pad_active_mask === "number" ? p.pad_active_mask : undefined,
+    seqChannel: typeof p?.seq_selected_channel === "number" ? p.seq_selected_channel : undefined,
+    seqPattern: typeof p?.seq_active_pattern === "number" ? p.seq_active_pattern : undefined,
+    seqSteps: Array.isArray(p?.seq_steps) ? (p.seq_steps as number[]) : undefined,
   };
 }
 
@@ -82,6 +93,7 @@ export async function sendCommand(cmd: Command): Promise<unknown> {
       if (cmd.type === "setAudioSettings") return await invoke("set_audio_settings", { sampleRate: cmd.sampleRate, bufferSize: cmd.bufferSize, device: cmd.deviceId && cmd.deviceId !== "default" ? cmd.deviceId : undefined });
       if (cmd.type === "loadSample") return await invoke("load_sample", { pad: cmd.pad, path: cmd.path });
       if (cmd.type === "setMode") return await invoke("set_mode", { mode: cmd.mode });
+      if (cmd.type === "syncHardwareSeq") return await invoke("sync_hardware_sequencer", { channel: cmd.channel, pattern: cmd.pattern });
       await invoke("send_command", { cmd });
       return undefined;
     } catch { return undefined; }

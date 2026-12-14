@@ -103,6 +103,7 @@ fn main() {
             ipc::connect_hardware,
             ipc::set_mode,
             ipc::set_pad_leds,
+            ipc::sync_hardware_sequencer,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
