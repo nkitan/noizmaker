@@ -1,0 +1,157 @@
+//! 8 looper tracks. Buffers preallocated to max_frames (interleaved stereo).
+//! Loop length fixed at record start = 4 bars at then-current bpm, clamped to max.
+//! Overdub undo snapshot is taken lazily on first overdub write (one memcpy then).
+use protocol::{LoopState, LooperAction};
+
+pub struct Track {
+    pub buffer: Vec<f32>,
+    pub undo: Vec<f32>,
+    pub len_frames: usize, // valid frames in buffer
+    pub undo_len: usize,
+    pub has_undo: bool,
+    pub state: LoopState,
+    pub muted_from: LoopState,
+    pub pos: usize, // frames
+    pub snap_done: bool,
+}
+impl Track {
+    fn new(max_frames: usize) -> Self {
+        Self { buffer: vec![0.0; max_frames * 2], undo: vec![0.0; max_frames * 2],
+            len_frames: 0, undo_len: 0, has_undo: false, state: LoopState::Empty,
+            muted_from: LoopState::Playing, pos: 0, snap_done: false }
+    }
+}
+
+pub struct Looper {
+    pub tracks: [Track; 8],
+    pub max_frames: usize,
+    pub sr: f32,
+}
+
+impl Looper {
+    pub fn new(sr: f32, max_frames: usize) -> Self {
+        Self { tracks: std::array::from_fn(|_| Track::new(max_frames)), max_frames, sr }
+    }
+
+    pub fn loop_frames_for_bpm(&self, bpm: f32) -> usize {
+        let spb = self.sr * 60.0 / bpm.max(20.0); // samples per beat
+        ((4.0 * 4.0 * spb) as usize).clamp(1, self.max_frames) // 4 bars
+    }
+
+    fn begin_recording(&mut self, t: usize, bpm: f32) {
+        let len = self.loop_frames_for_bpm(bpm);
+        let tr = &mut self.tracks[t];
+        tr.len_frames = len;
+        for s in tr.buffer[..tr.len_frames * 2].iter_mut() { *s = 0.0; }
+        tr.pos = 0;
+        tr.state = LoopState::Recording;
+        tr.snap_done = false;
+    }
+
+    pub fn action(&mut self, track: usize, act: LooperAction, bpm: f32) {
+        if track >= 8 { return; }
+        let tr = &mut self.tracks[track];
+        match act {
+            LooperAction::ArmRecord => {
+                // Quantized start handled by engine at bar boundary (or immediate if stopped).
+                if tr.state != LoopState::Recording {
+                    tr.state = LoopState::Armed;
+                }
+            }
+            LooperAction::Play => match tr.state {
+                LoopState::Recording => { tr.state = LoopState::Playing; tr.pos = 0; }
+                LoopState::Armed => { /* leave armed; engine starts it */ }
+                LoopState::Muted => { tr.state = tr.muted_from; }
+                LoopState::Empty => { if tr.len_frames > 0 { tr.state = LoopState::Playing; } }
+                _ => { tr.state = LoopState::Playing; }
+            },
+            LooperAction::Overdub => match tr.state {
+                LoopState::Playing => { tr.state = LoopState::Overdubbing; tr.snap_done = false; }
+                LoopState::Empty => { tr.state = LoopState::Armed; }
+                LoopState::Muted => { tr.state = LoopState::Overdubbing; tr.snap_done = false; }
+                _ => {}
+            },
+            LooperAction::Mute => {
+                if tr.state == LoopState::Playing || tr.state == LoopState::Overdubbing || tr.state == LoopState::Recording {
+                    tr.muted_from = tr.state; tr.state = LoopState::Muted;
+                }
+            }
+            LooperAction::Unmute => {
+                if tr.state == LoopState::Muted { tr.state = tr.muted_from; }
+            }
+            LooperAction::Clear => {
+                tr.len_frames = 0; tr.pos = 0; tr.state = LoopState::Empty; tr.has_undo = false; tr.undo_len = 0; tr.snap_done = false;
+                for s in tr.buffer.iter_mut() { *s = 0.0; }
+            }
+            LooperAction::Undo => {
+                if tr.has_undo && tr.undo_len > 0 {
+                    // swap current <-> undo snapshot buffers (pointer swap, no RT alloc)
+                    std::mem::swap(&mut tr.buffer, &mut tr.undo);
+                    tr.len_frames = tr.undo_len;
+                    tr.undo_len = 0; tr.has_undo = false; tr.snap_done = false;
+                    if tr.state == LoopState::Overdubbing { tr.state = LoopState::Playing; }
+                }
+            }
+            LooperAction::Stop => {
+                // halt output but keep audio; represented as Muted(from Playing)
+                if tr.len_frames > 0 { tr.muted_from = LoopState::Playing; tr.state = LoopState::Muted; }
+                else { tr.state = LoopState::Empty; }
+                tr.pos = 0;
+            }
+        }
+        let _ = bpm;
+    }
+
+    /// Start any armed tracks (called by engine at bar boundary / when transport stopped).
+    pub fn start_armed(&mut self, bpm: f32) {
+        for t in 0..8 {
+            if self.tracks[t].state == LoopState::Armed { self.begin_recording(t, bpm); }
+        }
+    }
+
+    /// Per-sample: record/overdub `inp`, return playback sample for this track.
+    /// `xf_frames` = 10ms crossfade length at loop wrap.
+    pub fn tick(&mut self, t: usize, inp_l: f32, inp_r: f32, xf: usize) -> (f32, f32) {
+        let tr = &mut self.tracks[t];
+        match tr.state {
+            LoopState::Recording => {
+                if tr.pos < tr.len_frames {
+                    let i = tr.pos * 2;
+                    tr.buffer[i] = inp_l; tr.buffer[i + 1] = inp_r;
+                    tr.pos += 1;
+                    if tr.pos >= tr.len_frames { tr.state = LoopState::Playing; tr.pos = 0; }
+                } else { tr.state = LoopState::Playing; tr.pos = 0; }
+                (0.0, 0.0)
+            }
+            LoopState::Playing | LoopState::Overdubbing => {
+                if tr.len_frames == 0 { return (0.0, 0.0); }
+                let pos = tr.pos % tr.len_frames;
+                let i = pos * 2;
+                let mut l = tr.buffer[i]; let mut r = tr.buffer[i + 1];
+                // 10ms crossfade blending tail into head near wrap
+                let xf = xf.min(tr.len_frames / 2);
+                if xf > 0 && pos + xf >= tr.len_frames {
+                    let k = (pos + xf - tr.len_frames) as f32 / xf as f32; // 0..1
+                    let hi = (pos + xf - tr.len_frames) * 2;
+                    l = l * (1.0 - k) + tr.buffer[hi] * k;
+                    r = r * (1.0 - k) + tr.buffer[hi + 1] * k;
+                }
+                if tr.state == LoopState::Overdubbing {
+                    if !tr.snap_done {
+                        let n = tr.len_frames * 2;
+                        tr.undo[..n].copy_from_slice(&tr.buffer[..n]);
+                        tr.undo_len = tr.len_frames; tr.has_undo = true; tr.snap_done = true;
+                    }
+                    let mut nl = tr.buffer[i] + inp_l * 0.9;
+                    let mut nr = tr.buffer[i + 1] + inp_r * 0.9;
+                    if nl.abs() > 0.99 { nl = nl.tanh(); }
+                    if nr.abs() > 0.99 { nr = nr.tanh(); }
+                    tr.buffer[i] = nl; tr.buffer[i + 1] = nr;
+                }
+                tr.pos = (pos + 1) % tr.len_frames;
+                (l, r)
+            }
+            _ => (0.0, 0.0),
+        }
+    }
+}
