@@ -110,6 +110,61 @@ export async function sendCommand(cmd: Command): Promise<unknown> {
   return undefined;
 }
 
+/** Rust `protocol::Project` (serde) -> store-friendly partial state. */
+export function normalizeProject(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== "object") return null;
+  const p = raw as Record<string, unknown>;
+  const params: Record<string, number> = {};
+  if (Array.isArray(p.params)) {
+    for (const pair of p.params as unknown[]) {
+      if (Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "number") params[pair[0]] = pair[1];
+    }
+  }
+  const srcStr = (s: unknown): string => {
+    if (s === "synth") return "synth";
+    if (s && typeof s === "object") {
+      const o = s as Record<string, unknown>;
+      const n = o.sampler_pad ?? o.samplerPad ?? o.pad;
+      if (typeof n === "number") return `pad:${n}`;
+    }
+    return "synth";
+  };
+  const sources = Array.isArray(p.channel_sources) ? (p.channel_sources as unknown[]).map(srcStr) : [];
+  const names = ["Synth Lead", "Kick", "Snare", "Hat", "Chord Pad", "Perc", "Bass Synth", "Pluck"];
+  const mkStep = () => ({ active: false, velocity: 100, note: 60, probability: 1 });
+  const rp = Array.isArray(p.patterns) ? (p.patterns as unknown[]) : [];
+  const patterns = Array.from({ length: 8 }, (_, pi) =>
+    Array.from({ length: 8 }, (_, ci) => {
+      const rawCh = Array.isArray(rp[pi]) ? (rp[pi] as unknown[])[ci] : undefined;
+      const rawSteps = Array.isArray(rawCh) ? (rawCh as unknown[]) : [];
+      return {
+        name: names[ci],
+        source: sources[ci] ?? "synth",
+        muted: false,
+        steps: Array.from({ length: 64 }, (_, si) => {
+          const st = rawSteps[si] as Record<string, unknown> | undefined;
+          return st
+            ? { active: Boolean(st.active), velocity: Number(st.velocity ?? 100), note: Number(st.note ?? 60), probability: Number(st.probability ?? 1) }
+            : mkStep();
+        }),
+      };
+    }),
+  );
+  const sampleNames = Array.isArray(p.sample_names) ? (p.sample_names as unknown[]).map(x => String(x ?? "")) : [];
+  return {
+    name: typeof p.name === "string" ? p.name : undefined,
+    bpm: typeof p.bpm === "number" ? p.bpm : undefined,
+    swing: typeof p.swing === "number" ? p.swing : undefined,
+    masterGain: typeof p.master_gain === "number" ? p.master_gain : undefined,
+    params,
+    seqEnabled: typeof p.sequencer_enabled === "boolean" ? p.sequencer_enabled : undefined,
+    seqLength: typeof p.pattern_length === "number" ? p.pattern_length : undefined,
+    activePattern: typeof p.active_pattern === "number" ? p.active_pattern : undefined,
+    patterns,
+    sampleNames,
+  };
+}
+
 export async function getHardwareStatus(): Promise<HardwareStatus> {
   if (isTauri()) {
     try { const r = await invoke<HardwareStatus>("hardware_status"); return { connected: Boolean(r.connected), name: r.name || "Launchkey MK4", mode: r.mode || "DAW", demo: false }; }

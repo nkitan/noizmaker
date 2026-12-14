@@ -71,17 +71,22 @@ System deps (Arch): `sudo pacman -S webkit2gtk-4.1 gtk3 libappindicator-gtk3 als
 ```bash
 cargo test -p protocol -p dsp-engine -p midi-mk4   # 19 tests, no display/audio needed
 npm install && npm run build
-cargo tauri dev                                     # or: cd src-tauri && cargo run
+cargo build -p noizmaker && ./target/debug/noizmaker   # or: cargo tauri dev
 ```
 
-Architecture: `src-tauri/src/audio_host.rs` runs the `dsp-engine` on the cpal callback thread.
-Shortcuts vs the full spec, deliberate for v1:
+Architecture: a dedicated audio-host thread owns the cpal stream; the DSP
+engine itself is owned by the audio callback, which drains an `rtrb` command
+ring between blocks (no locks in the RT path). Project snapshot / pad and
+looper export / project apply travel the same ring as requests with reply
+channels, answered by the callback between blocks.
 
-- Engine sits behind `Arc<Mutex<_>>`; the callback uses `try_lock` and outputs silence on
-  contention instead of blocking (hard-RT safe). Commands are applied by a forwarder thread
-  between blocks. Upgrade path: drain `rtrb` inside the callback, engine owned outright.
-- Master Export is toggle-style: first press starts recording, second writes `master.wav`.
-- Opening a project applies it in the Rust engine; the React store keeps its last-known
-  pattern/params until the next edit (no full project→store resync yet).
-- Launchkey OLED SysEx body and palette indices are best-known values (see `crates/midi-mk4`);
-  verify against hardware — LED/hot-plug paths are unit-tested, not run on a real device here.
+Verified on this machine: `cargo build -p noizmaker` succeeds and the binary
+launches (ALSA warnings only — no audio device in the sandbox). Hardware
+paths (Launchkey LEDs/OLED/hot-plug) are unit-tested, not run on a device.
+
+Remaining known limits:
+
+- Opening a project resyncs params/patterns/pads into the React store from the
+  Rust engine snapshot, but the filepath prompt is a plain `window.prompt`.
+- Launchkey OLED SysEx body and palette indices are best-known values
+  (see `crates/midi-mk4`); verify against hardware.
