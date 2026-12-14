@@ -3,6 +3,7 @@ import { useStudio } from "@/store/useStudioStore";
 import { TransportBar } from "@/components/layout/TransportBar";
 import { HardwareStatus } from "@/components/layout/HardwareStatus";
 import { AudioSettingsDialog } from "@/components/layout/AudioSettingsDialog";
+const Launchkey3D = React.lazy(() => import("@/components/hardware/Launchkey3D").then(m => ({ default: m.Launchkey3D })));
 import { SynthRack } from "@/components/synth/SynthRack";
 import { PadGrid } from "@/components/sampler/PadGrid";
 import { WaveformEditor } from "@/components/sampler/WaveformEditor";
@@ -67,6 +68,11 @@ export default function App() {
     {!tauri && <div className="flex items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-200/90">
       <Badge variant="amber">DEMO MODE</Badge><span>Browser preview — built-in WebAudio engine. Desktop app (Tauri) drives the Rust DSP + Launchkey MK4.</span>
       <span className="ml-auto hidden md:inline font-mono text-[10px] text-amber-200/70">Space = play · click pads / piano to trigger sound</span></div>}
+    <section aria-label="3D Launchkey hardware deck" className="h-[300px] shrink-0 border-b border-zinc-800 p-2">
+      <React.Suspense fallback={<div className="instrument-panel flex h-full items-center justify-center"><span className="faceplate-label">Loading 3D deck…</span></div>}>
+        <Launchkey3D />
+      </React.Suspense>
+    </section>
     <div className="flex min-h-0 flex-1">
       <main className="min-w-0 flex-1 space-y-3 overflow-y-auto p-3">
         {mode === "looper" && <><LooperDeck /><PadGrid /><WaveformEditor /></>}
