@@ -706,8 +706,24 @@ impl MasterEngine {
         for i in 0..16 {
             pad_loaded[i] = self.sampler.frames(i) > 0;
         }
+        let (active_notes, active_notes_len) = self.synth.active_notes();
+        let seq_p = self.seq.active_pattern.min(7);
+        let seq_c = self.seq.selected_channel.min(15);
+        let mut seq_steps = [0u8; 8];
+        for (i, st) in self.seq.patterns[seq_p][seq_c].iter().take(64).enumerate() {
+            if st.active {
+                seq_steps[i / 8] |= 1 << (i % 8);
+            }
+        }
         TelemetryFrame {
             pad_loaded,
+            params: self.target,
+            active_notes,
+            active_notes_len,
+            pad_active_mask: self.sampler.active_mask(),
+            seq_selected_channel: seq_c as u8,
+            seq_active_pattern: seq_p as u8,
+            seq_steps,
             playing: self.playing,
             bpm: self.bpm(),
             bar: total16 / 64,

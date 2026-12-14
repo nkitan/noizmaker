@@ -41,6 +41,20 @@ impl Default for Voice {
     }
 }
 
+impl Synth {
+    pub fn active_notes(&self) -> ([u8; 16], u8) {
+        let mut out = [0u8; 16];
+        let mut n = 0u8;
+        for v in self.voices.iter() {
+            if v.active && v.stage != 0 && (n as usize) < 16 {
+                out[n as usize] = v.note;
+                n += 1;
+            }
+        }
+        (out, n)
+    }
+}
+
 pub struct Synth {
     voices: [Voice; 16],
     age_counter: u32,
