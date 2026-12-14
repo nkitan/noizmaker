@@ -315,6 +315,11 @@ pub fn set_audio_settings(
     let (ptx, prx) = rtrb::RingBuffer::<protocol::TelemetryFrame>::new(256);
     state.host.start(settings, ptx)?;
     *state.telemetry_rx.lock().unwrap() = Some(prx);
+    // New engine instance = empty pads: reload factory one-shots at new rate.
+    {
+        let mut names = state.sample_names.lock().unwrap();
+        crate::builtin_pads::load_builtin_pads(&state.host, &mut names);
+    }
     Ok(())
 }
 
@@ -335,7 +340,13 @@ pub fn connect_hardware(state: State<'_, AppState>) -> Result<Value, String> {
             host.send_cmd(c);
         }
     });
-    let driver = midi_mk4::Launchkey::connect(midi_tx)?;
+    let mut driver = midi_mk4::Launchkey::connect(midi_tx)?;
+    // Apply the UI's current pad mode (driver defaults to Looper otherwise).
+    driver.set_mode(match state.midi_mode.lock().unwrap().as_str() {
+        "sampler" => midi_mk4::PadMode::Sampler,
+        "sequencer" => midi_mk4::PadMode::Sequencer,
+        _ => midi_mk4::PadMode::Looper,
+    });
     *state.midi.lock().unwrap() = Some(driver);
     Ok(
         json!({ "connected": true, "name": "Launchkey Mini 25 MK4", "mode": *state.midi_mode.lock().unwrap() }),
@@ -365,11 +376,14 @@ pub fn sync_hardware_sequencer(
     state: State<'_, AppState>,
     channel: usize,
     pattern: usize,
+    seq_enabled: Option<bool>,
 ) -> Result<(), String> {
     let proj = state.host.snapshot_project()?;
     if let Ok(mut g) = state.midi.lock() {
         if let Some(d) = g.as_mut() {
             d.set_selected_channel(channel);
+            d.set_pattern_state(pattern);
+            if let Some(en) = seq_enabled { d.set_seq_enabled(en); }
             if let Some(steps) = proj
                 .patterns
                 .get(pattern)

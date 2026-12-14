@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio_host;
+mod builtin_pads;
 mod ipc;
 mod storage;
 
@@ -13,13 +14,22 @@ fn main() {
         eprintln!(
             "[audio] start failed: {e} (UI will still load; pick a device in Audio Settings)"
         );
+    } else {
+        // Factory one-shots so every sampler pad (UI + hardware) sounds
+        // from the first launch; user WAVs replace pads afterwards.
+        let mut names = vec![String::new(); 16];
+        builtin_pads::load_builtin_pads(&host, &mut names);
     }
 
     let state = ipc::AppState {
         host,
         midi: std::sync::Mutex::new(None),
-        midi_mode: std::sync::Mutex::new("looper".into()),
-        sample_names: std::sync::Mutex::new(vec![String::new(); 16]),
+        midi_mode: std::sync::Mutex::new("sequencer".into()),
+        sample_names: std::sync::Mutex::new({
+            let mut n = vec![String::new(); 16];
+            for (i, name) in builtin_pads::PAD_NAMES.iter().enumerate() { n[i] = name.to_string(); }
+            n
+        }),
         settings: std::sync::Mutex::new(audio_host::AudioSettings::default()),
         telemetry_rx: std::sync::Mutex::new(Some(tel_rx)),
     };
@@ -129,6 +139,11 @@ fn sync_hardware_leds(state: &ipc::AppState, f: &protocol::TelemetryFrame) {
     let mode = state.midi_mode.lock().unwrap().clone();
     if let Ok(mut g) = state.midi.lock() {
         if let Some(d) = g.as_mut() {
+            // Keep hardware button state (Shift+Play toggle, Track </>,
+            // pad-bank channel) identical to the engine's real state.
+            d.set_playing_state(f.playing);
+            d.set_pattern_state(f.seq_active_pattern as usize);
+            d.set_selected_channel(f.seq_selected_channel as usize);
             let mut leds = [midi_mk4::PadLed::off(); 16];
             if mode == "sampler" {
                 for i in 0..16 {

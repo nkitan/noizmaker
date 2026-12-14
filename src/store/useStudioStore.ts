@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { initBridge, sendCommand, getHardwareStatus, isTauri, demoEngine, normalizeProject, type AudioSettings, type HardwareStatus, type Telemetry } from "../lib/tauriBridge";
+import { initBridge, sendCommand, getHardwareStatus, getPadPeaks, isTauri, demoEngine, normalizeProject, type AudioSettings, type HardwareStatus, type Telemetry } from "../lib/tauriBridge";
 import { fakePeaks } from "../lib/demoEngine";
 import { clamp } from "../lib/utils";
 
@@ -86,7 +86,7 @@ type State = {
   octave: number; activeNotes: number[]; projectName: string; saveMsg: string;
   init: () => void; setParam: (id: string, v: number) => void; setPlaying: (p: boolean) => void; togglePlay: () => void;
   setBpm: (bpm: number) => void; setMode: (m: Mode) => void; selectPad: (i: number) => void;
-  triggerPad: (i: number, vel?: number) => void; releasePad: (i: number) => void; loadPadFile: (i: number, f: File) => Promise<void>;
+  triggerPad: (i: number, vel?: number) => void; releasePad: (i: number) => void; loadPadFile: (i: number, f: File) => Promise<void>; loadPadPath: (i: number, path: string) => Promise<void>;
   clearPad: (i: number) => void; armResample: (i: number, bars?: number) => void;
   noteOn: (note: number, vel?: number) => void; noteOff: (note: number) => void;
   looperAction: (track: number, action: string) => void;
@@ -112,6 +112,8 @@ export const useStudio = create<State>((set, get) => {
     init: () => {
       if (bridgeInited) return; bridgeInited = true;
       Object.entries(get().params).forEach(([k, v]) => { demoEngine.params[k] = v; void sendCommand({ type: "setParam", param: k, value: v }); });
+      void sendCommand({ type: "setMode", mode: get().mode });
+      void sendCommand({ type: "syncHardwareSeq", channel: get().selectedChannel, pattern: get().activePattern, seqEnabled: get().seqEnabled });
       initBridge({
         onTelemetry: t => {
           const s = get();
@@ -133,6 +135,10 @@ export const useStudio = create<State>((set, get) => {
             patch.swing = params.swing; patch.masterGain = params.master_gain;
           }
           if (t.activeNotes) patch.activeNotes = t.activeNotes.filter(n => n >= 0 && n <= 127);
+          if (typeof t.selectedPad === "number") patch.selectedPad = clamp(t.selectedPad, 0, 15);
+          if (t.padLoaded && t.padLoaded.length === 16 && t.padLoaded.some((v, i) => v !== s.pads[i].loaded)) {
+            patch.pads = s.pads.map((pad, i) => pad.loaded === t.padLoaded![i] ? pad : { ...pad, loaded: t.padLoaded![i] });
+          }
           if (t.seqChannel !== undefined) patch.selectedChannel = t.seqChannel;
           if (t.seqPattern !== undefined) patch.activePattern = t.seqPattern;
           if (t.seqSteps && t.seqSteps.length === 8) {
@@ -166,20 +172,32 @@ export const useStudio = create<State>((set, get) => {
     setMode: m => { set({ mode: m }); void sendCommand({ type: "setMode", mode: m }); },
     selectPad: i => { const s = get(); const prev = s.pads[s.selectedPad].sampleParams; const cur = s.pads[i].sampleParams;
       if (prev) { const pads = [...s.pads]; pads[s.selectedPad] = { ...pads[s.selectedPad], sampleParams: { sample_start: s.params.sample_start, sample_end: s.params.sample_end, sample_pitch: s.params.sample_pitch, sample_attack: s.params.sample_attack, sample_release: s.params.sample_release, sample_pan: s.params.sample_pan, sample_gain: s.params.sample_gain, sample_mode: s.params.sample_mode } }; set({ pads }); }
-      const next = cur ? { ...s.params, ...cur } : s.params; set({ selectedPad: i, params: next }); if (cur) Object.entries(cur).forEach(([k, v]) => void sendCommand({ type: "setParam", param: k, value: v })); void sendCommand({ type: "selectChannel", channel: i }); },
-    triggerPad: (i, vel = 100) => { set({ selectedPad: i }); void sendCommand({ type: "triggerPad", pad: i, velocity: vel }); },
+      const next = cur ? { ...s.params, ...cur } : s.params; set({ selectedPad: i, params: next }); if (cur) Object.entries(cur).forEach(([k, v]) => void sendCommand({ type: "setParam", param: k, value: v })); void sendCommand({ type: "selectPad", pad: i }); },
+    triggerPad: (i, vel = 100) => { set({ selectedPad: i }); void sendCommand({ type: "selectPad", pad: i }); void sendCommand({ type: "triggerPad", pad: i, velocity: vel }); },
     releasePad: i => void sendCommand({ type: "releasePad", pad: i }),
     loadPadFile: async (i, f) => {
-      if (!isTauri()) { try { const buf = await demoEngine.decodeFile(f); demoEngine.setPadBuffer(i, buf, f.name); return; } catch { /* fall through fake */ } }
-      const path = (f as File & { path?: string }).path ?? f.name; void sendCommand({ type: "loadSample", pad: i, path });
-      set(s => { const pads = [...s.pads]; pads[i] = { ...pads[i], loaded: true, name: f.name.replace(/\.[^.]+$/, "") }; const pp = [...s.padPeaks]; pp[i] = fakePeaks(i + 3); return { pads, padPeaks: pp }; });
+      if (!isTauri()) { try { const buf = await demoEngine.decodeFile(f); demoEngine.setPadBuffer(i, buf, f.name); set(s => { const pads = [...s.pads]; pads[i] = { ...pads[i], loaded: true, name: f.name.replace(/\.[^.]+$/, "") }; return { pads }; }); return; } catch { /* fall through */ } }
+      // Tauri v2 webviews expose no File.path; the HTML picker can only run
+      // in the browser. Desktop loading uses drag-and-drop paths instead.
+      const path = (f as File & { path?: string }).path;
+      if (!path) { set({ saveMsg: "Desktop: drag & drop a WAV file onto a pad to load it" }); window.setTimeout(() => set({ saveMsg: "" }), 3500); return; }
+      await get().loadPadPath(i, path);
     },
-    clearPad: i => set(s => { const pads = [...s.pads]; pads[i] = { ...pads[i], loaded: false, name: PAD_NAMES[i] }; return { pads }; }),
+    loadPadPath: async (i, path) => {
+      try {
+        await sendCommand({ type: "loadSample", pad: i, path });
+      } catch (e) {
+        set({ saveMsg: `Sample load failed: ${String(e)}` }); window.setTimeout(() => set({ saveMsg: "" }), 4000); return;
+      }
+      set(s => { const pads = [...s.pads]; pads[i] = { ...pads[i], loaded: true, name: path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || pads[i].name }; return { pads }; });
+      try { const peaks = await getPadPeaks(i); set(s => { const pp = [...s.padPeaks]; pp[i] = peaks; return { padPeaks: pp }; }); } catch { /* peaks optional */ }
+    },
+    clearPad: i => { set(s => { const pads = [...s.pads]; pads[i] = { ...pads[i], loaded: false, name: PAD_NAMES[i] }; return { pads }; }); void sendCommand({ type: "clearPad", pad: i }); },
     armResample: (i, bars = 1) => { set({ selectedPad: i }); void sendCommand({ type: "armResample", pad: i, bars }); },
     noteOn: (note, vel = 100) => { set(s => ({ activeNotes: s.activeNotes.includes(note) ? s.activeNotes : [...s.activeNotes, note] })); void sendCommand({ type: "noteOn", channel: 0, note, velocity: vel }); },
     noteOff: note => { set(s => ({ activeNotes: s.activeNotes.filter(n => n !== note) })); void sendCommand({ type: "noteOff", channel: 0, note }); },
     looperAction: (track, action) => { void sendCommand({ type: "looper", track, action }); if (!isTauri()) setTimeout(() => { /* telemetry drives state */ }, 50); },
-    toggleSeq: on => { const v = on ?? !get().seqEnabled; set({ seqEnabled: v }); void sendCommand({ type: "sequencerToggle", enabled: v }); },
+    toggleSeq: on => { const v = on ?? !get().seqEnabled; set({ seqEnabled: v }); void sendCommand({ type: "sequencerToggle", enabled: v }); void sendCommand({ type: "syncHardwareSeq", channel: get().selectedChannel, pattern: get().activePattern, seqEnabled: v }); },
     setSeqLength: n => { const v = clamp(n, 1, 64); set({ seqLength: v }); void sendCommand({ type: "sequencerLength", steps: v }); },
     selectPattern: p => { set({ activePattern: clamp(p, 0, 7) }); void sendCommand({ type: "selectPattern", pattern: p }); void sendCommand({ type: "syncHardwareSeq", channel: get().selectedChannel, pattern: clamp(p, 0, 7) }); },
     selectChannel: c => { set({ selectedChannel: c }); void sendCommand({ type: "selectChannel", channel: c }); void sendCommand({ type: "syncHardwareSeq", channel: c, pattern: get().activePattern }); },
