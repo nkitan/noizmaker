@@ -28,7 +28,7 @@ impl Default for Voice {
 }
 
 pub struct Synth {
-    pub voices: [Voice; 16],
+    voices: [Voice; 16],
     age_counter: u32,
     lfo1_ph: f32,
     lfo2_ph: f32,
@@ -79,8 +79,7 @@ impl Synth {
     pub fn note_on(&mut self, note: u8, velocity: u8, p: &[f32; 45], sr: f32) {
         let tune_cents = (p[7] - 0.5) * 200.0;
         let midi = note as f32 + tune_cents / 100.0;
-        let tgt = 440.0 * (2.0f32).powf((midi - 69.0) / 12.0);
-        tgt.clamp(10.0, sr * 0.45);
+        let tgt = (440.0 * (2.0f32).powf((midi - 69.0) / 12.0)).clamp(10.0, sr * 0.45);
         // steal: prefer oldest released, else oldest overall; else free slot
         let mut idx: Option<usize> = None;
         let mut best_age = u32::MAX;
@@ -171,8 +170,7 @@ impl Synth {
                 1 => { v.amp += atk; v.modenv += matk;
                     if v.amp >= 1.0 { v.amp = 1.0; v.stage = 2; }
                     if v.modenv >= 1.0 { v.modenv = 1.0; } }
-                2 => { v.amp -= dec * (1.0 - sus).max(0.0) + dec * 0.0; // decay toward sustain
-                    // linear decay-to-sustain:
+                2 => { // linear decay toward sustain
                     v.amp = (v.amp - dec).max(sus);
                     v.modenv = (v.modenv - mdec).max(msus);
                     if v.amp <= sus + 1e-6 { v.stage = 3; } }
