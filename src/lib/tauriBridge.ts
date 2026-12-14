@@ -1,0 +1,126 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { demoEngine, type Telemetry, type SeqLike } from "./demoEngine";
+import { fakePeaks } from "./demoEngine";
+
+export type { Telemetry, SeqLike };
+
+export type ChannelSourceWire = "synth" | `pad:${number}` | { synth?: unknown } | { pad?: number };
+export type Command =
+  | { type: "noteOn"; channel: number; note: number; velocity: number }
+  | { type: "noteOff"; channel: number; note: number }
+  | { type: "setParam"; param: string; value: number }
+  | { type: "setPlaying"; playing: boolean }
+  | { type: "setTempo"; bpm: number }
+  | { type: "triggerPad"; pad: number; velocity: number }
+  | { type: "releasePad"; pad: number }
+  | { type: "loadSample"; pad: number; path: string }
+  | { type: "looper"; track: number; action: string }
+  | { type: "armResample"; pad: number; bars: number }
+  | { type: "sequencerStep"; channel: number; step: number; active: boolean; velocity: number; note: number; probability?: number }
+  | { type: "sequencerToggle"; enabled: boolean }
+  | { type: "sequencerLength"; steps: number }
+  | { type: "selectPattern"; pattern: number }
+  | { type: "selectChannel"; channel: number }
+  | { type: "setChannelSource"; channel: number; source: string }
+  | { type: "clearPattern"; pattern: number }
+  | { type: "setMode"; mode: string }
+  | { type: "panic" }
+  | { type: "getProject" }
+  | { type: "saveProject"; path: string }
+  | { type: "openProject"; path: string }
+  | { type: "exportLoop"; track: number; path: string }
+  | { type: "exportMaster"; path: string }
+  | { type: "audioSettings" }
+  | { type: "setAudioSettings"; deviceId?: string; sampleRate?: number; bufferSize?: number; inputDevice?: string };
+
+export type AudioSettings = { deviceId: string; deviceName: string; sampleRate: number; bufferSize: number; inputDevice: string; devices?: string[]; inputDevices?: string[] };
+export type HardwareStatus = { connected: boolean; name: string; mode: string; demo: boolean };
+
+export const isTauri = () => typeof window !== "undefined" && ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
+
+type BridgeOpts = {
+  onTelemetry?: (t: Telemetry) => void;
+  getSequencer?: () => SeqLike | null;
+  onPadPeaks?: (pad: number, peaks: number[][], name: string) => void;
+};
+let opts: BridgeOpts = {}; let inited = false;
+
+export function initBridge(o: BridgeOpts) {
+  opts = o; demoEngine.onTelemetry = o.onTelemetry ?? null; demoEngine.getSeq = o.getSequencer ?? null;
+  demoEngine.onPadPeaks = o.onPadPeaks ?? null;
+  if (inited) return; inited = true;
+  if (isTauri()) {
+    listen<Telemetry>("telemetry", e => opts.onTelemetry?.(normalizeTelemetry(e.payload as unknown as Record<string, unknown>))).catch(() => undefined);
+    listen<{ pad: number; peaks: number[][]; name?: string }>("pad-peaks", e => opts.onPadPeaks?.(e.payload.pad, e.payload.peaks, e.payload.name ?? "")).catch(() => undefined);
+  } else { demoEngine.startTelemetry(); }
+}
+
+function normalizeTelemetry(p?: Record<string, unknown> | null): Telemetry {
+  const n = (k: string, d = 0) => typeof p?.[k] === "number" ? Number(p[k]) : d;
+  const arr = (k: string, d: unknown[]) => Array.isArray(p?.[k]) ? (p[k] as unknown[]) : d;
+  return {
+    playing: Boolean(p?.playing), bpm: n("bpm", 120) || 120, bar: n("bar", 1), beat: n("beat"), step16: n("step16", n("step_16")),
+    songStep: n("songStep", n("song_step")), rmsL: n("rmsL", n("rms_l")), rmsR: n("rmsR", n("rms_r")),
+    peakL: n("peakL", n("peak_l")), peakR: n("peakR", n("peak_r")), cpu: n("cpu", n("cpu_load")), voices: n("voices", n("active_voices")),
+    looperStates: arr("looperStates", arr("looper_states", Array(8).fill("empty"))) as string[],
+    looperPhase: arr("looperPhase", arr("looper_phase", Array(8).fill(0))) as number[],
+    currentStep: n("currentStep", n("current_step", -1)), resamplingPad: n("resamplingPad", n("resampling_pad", -1)),
+    selectedPad: n("selectedPad", n("selected_pad")),
+  };
+}
+
+export async function sendCommand(cmd: Command): Promise<unknown> {
+  if (isTauri()) {
+    try {
+      if (cmd.type === "getProject") return await invoke("get_project");
+      if (cmd.type === "audioSettings") return await invoke("audio_settings");
+      if (cmd.type === "saveProject") return await invoke("save_project", { path: cmd.path });
+      if (cmd.type === "openProject") return await invoke("open_project", { path: cmd.path });
+      if (cmd.type === "exportLoop") return await invoke("export_loop", { track: cmd.track, path: cmd.path });
+      if (cmd.type === "exportMaster") return await invoke("export_master", { path: cmd.path });
+      if (cmd.type === "setAudioSettings") return await invoke("set_audio_settings", { sampleRate: cmd.sampleRate, bufferSize: cmd.bufferSize, device: cmd.deviceId && cmd.deviceId !== "default" ? cmd.deviceId : undefined });
+      if (cmd.type === "loadSample") return await invoke("load_sample", { pad: cmd.pad, path: cmd.path });
+      if (cmd.type === "setMode") return await invoke("set_mode", { mode: cmd.mode });
+      await invoke("send_command", { cmd });
+      return undefined;
+    } catch { return undefined; }
+  }
+  // demo
+  switch (cmd.type) {
+    case "noteOn": demoEngine.noteOn(cmd.note, cmd.velocity); break;
+    case "noteOff": demoEngine.noteOff(cmd.note); break;
+    case "setParam": demoEngine.setParam(cmd.param, cmd.value); break;
+    case "setPlaying": demoEngine.setPlaying(cmd.playing); break;
+    case "setTempo": demoEngine.bpm = cmd.bpm; demoEngine.setParam("tempo", cmd.bpm); break;
+    case "triggerPad": demoEngine.triggerPad(cmd.pad, cmd.velocity); break;
+    case "releasePad": demoEngine.releasePad(cmd.pad); break;
+    case "loadSample": demoEngine.ensure(); demoEngine.padLoaded[cmd.pad] = true; demoEngine.padNames[cmd.pad] = cmd.path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || `Pad ${cmd.pad + 1}`; opts.onPadPeaks?.(cmd.pad, fakePeaks(cmd.pad + 1), demoEngine.padNames[cmd.pad]); break;
+    case "looper": demoEngine.looperAction(cmd.track, cmd.action); break;
+    case "armResample": demoEngine.armResample(cmd.pad, cmd.bars); break;
+    case "panic": demoEngine.panic(); break;
+    case "getProject": return { name: "Demo Project", bpm: demoEngine.bpm }; // store owns demo save via localStorage
+    case "audioSettings": return { ...demoEngine.audioSettings, devices: ["System Default", "USB Audio Interface", "Launchkey MK4"], inputDevices: ["System Default", "USB Audio Interface"] } as AudioSettings;
+    case "setAudioSettings": Object.assign(demoEngine.audioSettings, { deviceId: cmd.deviceId ?? demoEngine.audioSettings.deviceId, sampleRate: cmd.sampleRate ?? demoEngine.audioSettings.sampleRate, bufferSize: cmd.bufferSize ?? demoEngine.audioSettings.bufferSize, inputDevice: cmd.inputDevice ?? demoEngine.audioSettings.inputDevice }); return { ...demoEngine.audioSettings };
+    case "saveProject": try { localStorage.setItem("noizmaker-demo-project", cmd.path); } catch { /* noop */ } break;
+    case "exportLoop": demoEngine.looperAction(cmd.track, "export"); break;
+    case "exportMaster": break;
+    default: break; // sequencer edits already optimistic in store; demo reads them via getSequencer
+  }
+  return undefined;
+}
+
+export async function getHardwareStatus(): Promise<HardwareStatus> {
+  if (isTauri()) {
+    try { const r = await invoke<HardwareStatus>("hardware_status"); return { connected: Boolean(r.connected), name: r.name || "Launchkey MK4", mode: r.mode || "DAW", demo: false }; }
+    catch { return { connected: false, name: "Launchkey MK4", mode: "DAW", demo: false }; }
+  }
+  return { connected: false, name: "Launchkey MK4 (demo)", mode: "Demo mode — connect Launchkey in desktop app", demo: true };
+}
+export async function getPadPeaks(pad: number): Promise<number[][]> {
+  if (isTauri()) { try { const flat = await invoke<number[]>("get_pad_peaks", { pad, points: 256 }); const pairs: number[][] = []; for (let i = 0; i + 1 < flat.length; i += 2) pairs.push([flat[i], flat[i + 1]]); return pairs.length ? pairs : fakePeaks(pad + 1); } catch { return fakePeaks(pad + 1); } }
+  const buf = demoEngine.padBuf[pad]; if (buf) { const { peaksFromBuffer } = await import("./demoEngine"); return peaksFromBuffer(buf); }
+  return fakePeaks(pad + 1);
+}
+export { demoEngine };
+export type { Telemetry as BridgeTelemetry };
