@@ -4,9 +4,16 @@
 pub struct Fx {
     sr: f32,
     // chorus
-    ch_l: Vec<f32>, ch_r: Vec<f32>, ch_wl: usize, ch_wr: usize, ch_ph: f32,
+    ch_l: Vec<f32>,
+    ch_r: Vec<f32>,
+    ch_wl: usize,
+    ch_wr: usize,
+    ch_ph: f32,
     // ping-pong delay
-    dl_l: Vec<f32>, dl_r: Vec<f32>, dl_w: usize, dl_len: usize,
+    dl_l: Vec<f32>,
+    dl_r: Vec<f32>,
+    dl_w: usize,
+    dl_len: usize,
     // reverb: 8 combs + 4 allpasses per channel
     combs: [[Vec<f32>; 8]; 2],
     comb_idx: [[usize; 8]; 2],
@@ -21,14 +28,29 @@ const AP_BASE: [usize; 4] = [556, 441, 341, 225];
 impl Fx {
     pub fn new(sr: f32) -> Self {
         let scale = (sr / 44100.0).max(0.25);
-        let combs: [[Vec<f32>; 8]; 2] = std::array::from_fn(|_| std::array::from_fn(|i| vec![0.0; ((COMB_BASE[i] as f32 * scale) as usize).max(1)]));
-        let aps: [[Vec<f32>; 4]; 2] = std::array::from_fn(|_| std::array::from_fn(|i| vec![0.0; ((AP_BASE[i] as f32 * scale) as usize).max(1)]));
+        let combs: [[Vec<f32>; 8]; 2] = std::array::from_fn(|_| {
+            std::array::from_fn(|i| vec![0.0; ((COMB_BASE[i] as f32 * scale) as usize).max(1)])
+        });
+        let aps: [[Vec<f32>; 4]; 2] = std::array::from_fn(|_| {
+            std::array::from_fn(|i| vec![0.0; ((AP_BASE[i] as f32 * scale) as usize).max(1)])
+        });
         let max_delay = (sr * 4.0) as usize; // 4 s lines (time param clamps below this)
         Self {
             sr,
-            ch_l: vec![0.0; 16384], ch_r: vec![0.0; 16384], ch_wl: 0, ch_wr: 0, ch_ph: 0.0,
-            dl_l: vec![0.0; max_delay], dl_r: vec![0.0; max_delay], dl_w: 0, dl_len: max_delay,
-            combs, comb_idx: [[0; 8]; 2], comb_state: [[0.0; 8]; 2], aps, ap_idx: [[0; 4]; 2],
+            ch_l: vec![0.0; 16384],
+            ch_r: vec![0.0; 16384],
+            ch_wl: 0,
+            ch_wr: 0,
+            ch_ph: 0.0,
+            dl_l: vec![0.0; max_delay],
+            dl_r: vec![0.0; max_delay],
+            dl_w: 0,
+            dl_len: max_delay,
+            combs,
+            comb_idx: [[0; 8]; 2],
+            comb_state: [[0.0; 8]; 2],
+            aps,
+            ap_idx: [[0; 4]; 2],
         }
     }
 
@@ -76,8 +98,13 @@ impl Fx {
         let (rl2, rr2) = self.reverb_chan(inp_r, 1, rfb, damp);
         let rmix = p[31].clamp(0.0, 1.0);
 
-        let out_l = inp_l * (1.0 - 0.25 * cmix) + cl * cmix + tap_l * dmix * 0.8 + rl * rfb * rmix * 0.6 + rl2 * 0.0;
-        let out_r = inp_r * (1.0 - 0.25 * cmix) + cr * cmix + tap_r * dmix * 0.8 + rr2 * rfb * rmix * 0.6;
+        let out_l = inp_l * (1.0 - 0.25 * cmix)
+            + cl * cmix
+            + tap_l * dmix * 0.8
+            + rl * rfb * rmix * 0.6
+            + rl2 * 0.0;
+        let out_r =
+            inp_r * (1.0 - 0.25 * cmix) + cr * cmix + tap_r * dmix * 0.8 + rr2 * rfb * rmix * 0.6;
         // rl is L reverb; rr naming: reverb_chan returns (out,_) second unused handled inside
         let _ = rr;
         (out_l, out_r)
@@ -109,5 +136,9 @@ impl Fx {
 
 pub fn soft_limit(x: f32) -> f32 {
     let a = x.abs();
-    if a <= 0.9 { x } else { x.signum() * (0.9 + 0.1 * (1.0 - (-(a - 0.9) / 0.1).exp())) }
+    if a <= 0.9 {
+        x
+    } else {
+        x.signum() * (0.9 + 0.1 * (1.0 - (-(a - 0.9) / 0.1).exp()))
+    }
 }

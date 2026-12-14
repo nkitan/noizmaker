@@ -11,8 +11,7 @@ mod sequencer;
 mod synth;
 
 use protocol::{
-    AudioCommand, ChannelSource, LooperAction, ParamId, PlayMode, Project, StepData,
-    TelemetryFrame,
+    AudioCommand, ChannelSource, LooperAction, ParamId, PlayMode, Project, StepData, TelemetryFrame,
 };
 use std::sync::Arc;
 
@@ -22,13 +21,27 @@ const fn pidx(id: ParamId) -> usize {
 
 #[derive(Clone, Copy)]
 enum PendingKind {
-    SynthOn { note: u8, vel: u8 },
-    SynthOff { note: u8 },
-    PadOn { pad: usize, vel: u8, note_ratio: f32 },
-    PadOff { pad: usize },
+    SynthOn {
+        note: u8,
+        vel: u8,
+    },
+    SynthOff {
+        note: u8,
+    },
+    PadOn {
+        pad: usize,
+        vel: u8,
+        note_ratio: f32,
+    },
+    PadOff {
+        pad: usize,
+    },
 }
 #[derive(Clone, Copy)]
-struct Pending { at: f64, kind: PendingKind }
+struct Pending {
+    at: f64,
+    kind: PendingKind,
+}
 
 struct Resample {
     active: bool,
@@ -41,8 +54,15 @@ struct Resample {
 }
 impl Resample {
     fn new(max_frames: usize) -> Self {
-        Self { active: false, started: false, pad: 0, target_frames: 0, frames_done: 0,
-            unlimited: false, capture: Arc::new(Vec::with_capacity(max_frames * 2)) }
+        Self {
+            active: false,
+            started: false,
+            pad: 0,
+            target_frames: 0,
+            frames_done: 0,
+            unlimited: false,
+            capture: Arc::new(Vec::with_capacity(max_frames * 2)),
+        }
     }
 }
 
@@ -108,49 +128,81 @@ const fn default_params() -> [f32; 45] {
 
 impl MasterEngine {
     pub fn new(sample_rate: f32) -> Self {
-        let sr = if sample_rate.is_finite() && sample_rate > 0.0 { sample_rate } else { 44100.0 };
+        let sr = if sample_rate.is_finite() && sample_rate > 0.0 {
+            sample_rate
+        } else {
+            44100.0
+        };
         // 4 bars at 60 bpm == 8 bars at 120 bpm (max loop / resample capacity).
         let max_loop_frames = (16.0 * sr) as usize;
         let target = default_params();
         Self {
-            sr, playing: false, samples_elapsed: 0, clock_pos: 0.0, cpu_load: 0.0,
-            cur: target, target,
+            sr,
+            playing: false,
+            samples_elapsed: 0,
+            clock_pos: 0.0,
+            cpu_load: 0.0,
+            cur: target,
+            target,
             synth: synth::Synth::new(),
             sampler: sampler::Sampler::new(),
             looper: looper::Looper::new(sr, max_loop_frames),
             seq: sequencer::Sequencer::new(),
             fx: fx::Fx::new(sr),
-            seq_step_abs: 0, current_step: -1, seq_countdown: 0.0,
+            seq_step_abs: 0,
+            current_step: -1,
+            seq_countdown: 0.0,
             next_bar_at: f64::INFINITY,
             pending: [None; 64],
             rng: sequencer::Rng(0x1234567),
             selected_pad: 0,
             resample: Resample::new(max_loop_frames),
-            last_rms_l: 0.0, last_rms_r: 0.0, last_peak_l: 0.0, last_peak_r: 0.0,
+            last_rms_l: 0.0,
+            last_rms_r: 0.0,
+            last_peak_l: 0.0,
+            last_peak_r: 0.0,
             max_loop_frames,
         }
     }
 
-    pub fn sample_rate(&self) -> f32 { self.sr }
-    pub fn set_cpu_load(&mut self, v: f32) { self.cpu_load = v; }
+    pub fn sample_rate(&self) -> f32 {
+        self.sr
+    }
+    pub fn set_cpu_load(&mut self, v: f32) {
+        self.cpu_load = v;
+    }
 
-    fn bpm(&self) -> f32 { self.target[pidx(ParamId::Tempo)].clamp(20.0, 300.0) }
-    fn sp16(&self) -> f32 { self.sr * 60.0 / self.bpm() / 4.0 }
-    fn spb(&self) -> f64 { (self.sp16() * 16.0) as f64 }
+    fn bpm(&self) -> f32 {
+        self.target[pidx(ParamId::Tempo)].clamp(20.0, 300.0)
+    }
+    fn sp16(&self) -> f32 {
+        self.sr * 60.0 / self.bpm() / 4.0
+    }
+    fn spb(&self) -> f64 {
+        (self.sp16() * 16.0) as f64
+    }
 
     fn push_pending(&mut self, at: f64, kind: PendingKind) {
         for slot in self.pending.iter_mut() {
-            if slot.is_none() { *slot = Some(Pending { at, kind }); return; }
+            if slot.is_none() {
+                *slot = Some(Pending { at, kind });
+                return;
+            }
         }
     }
 
     fn dispatch(&mut self, kind: PendingKind) {
         match kind {
             PendingKind::SynthOn { note, vel } => {
-                let p = self.cur; self.synth.note_on(note, vel, &p, self.sr);
+                let p = self.cur;
+                self.synth.note_on(note, vel, &p, self.sr);
             }
             PendingKind::SynthOff { note } => self.synth.note_off(note),
-            PendingKind::PadOn { pad, vel, note_ratio } => self.sampler.trigger(pad, vel, note_ratio),
+            PendingKind::PadOn {
+                pad,
+                vel,
+                note_ratio,
+            } => self.sampler.trigger(pad, vel, note_ratio),
             PendingKind::PadOff { pad } => self.sampler.release(pad),
         }
     }
@@ -175,22 +227,41 @@ impl MasterEngine {
         let swing = self.target[pidx(ParamId::Swing)].clamp(0.0, 0.75) as f64;
         for ch in 0..16 {
             let step = self.seq.patterns[pat][ch][step_idx];
-            if !step.active { continue; }
+            if !step.active {
+                continue;
+            }
             let prob = step.probability.clamp(0.0, 1.0);
-            if prob < 1.0 && self.rng.next_f32() >= prob { continue; }
+            if prob < 1.0 && self.rng.next_f32() >= prob {
+                continue;
+            }
             let at = self.clock_pos + step.micro_shift as f64 * (sp16 / 24.0);
             let gate_off = at + 0.45 * sp16;
             match self.seq.sources[ch] {
                 ChannelSource::Synth => {
-                    let on = PendingKind::SynthOn { note: step.note, vel: step.velocity };
-                    if at <= self.clock_pos + 0.5 { self.dispatch(on); } else { self.push_pending(at, on); }
+                    let on = PendingKind::SynthOn {
+                        note: step.note,
+                        vel: step.velocity,
+                    };
+                    if at <= self.clock_pos + 0.5 {
+                        self.dispatch(on);
+                    } else {
+                        self.push_pending(at, on);
+                    }
                     self.push_pending(gate_off, PendingKind::SynthOff { note: step.note });
                 }
                 ChannelSource::SamplerPad(k) => {
                     let pad = (k as usize).min(15);
                     let ratio = (2.0f32).powf((step.note as f32 - 60.0) / 12.0);
-                    let on = PendingKind::PadOn { pad, vel: step.velocity, note_ratio: ratio };
-                    if at <= self.clock_pos + 0.5 { self.dispatch(on); } else { self.push_pending(at, on); }
+                    let on = PendingKind::PadOn {
+                        pad,
+                        vel: step.velocity,
+                        note_ratio: ratio,
+                    };
+                    if at <= self.clock_pos + 0.5 {
+                        self.dispatch(on);
+                    } else {
+                        self.push_pending(at, on);
+                    }
                     self.push_pending(gate_off, PendingKind::PadOff { pad });
                 }
             }
@@ -198,7 +269,11 @@ impl MasterEngine {
         self.seq_step_abs = self.seq_step_abs.wrapping_add(1);
         // interval to next step: odd steps delayed by swing*sp16
         let next_is_odd = (self.seq_step_abs % 2) == 1;
-        let interval = if next_is_odd { sp16 * (1.0 + swing) } else { (sp16 * (1.0 - swing)).max(sp16 * 0.15) };
+        let interval = if next_is_odd {
+            sp16 * (1.0 + swing)
+        } else {
+            (sp16 * (1.0 - swing)).max(sp16 * 0.15)
+        };
         self.seq_countdown = interval as f32;
     }
 
@@ -219,7 +294,9 @@ impl MasterEngine {
     }
 
     fn finish_resample(&mut self) {
-        if !self.resample.active { return; }
+        if !self.resample.active {
+            return;
+        }
         let pad = self.resample.pad.min(15);
         let done = self.resample.frames_done;
         if done > 0 {
@@ -227,9 +304,15 @@ impl MasterEngine {
                 v.truncate(done * 2);
             }
             // allocation-free Arc swap into pad slot
-            std::mem::swap(&mut self.sampler.pads[pad].buffer, &mut self.resample.capture);
+            std::mem::swap(
+                &mut self.sampler.pads[pad].buffer,
+                &mut self.resample.capture,
+            );
             let p = &mut self.sampler.pads[pad];
-            p.active = false; p.env = 0.0; p.releasing = false; p.held = false;
+            p.active = false;
+            p.env = 0.0;
+            p.releasing = false;
+            p.held = false;
         }
         self.resample.active = false;
         self.resample.started = false;
@@ -238,34 +321,59 @@ impl MasterEngine {
 
     pub fn handle_command(&mut self, cmd: &AudioCommand) {
         match cmd {
-            AudioCommand::NoteOn { channel, note, velocity } => {
+            AudioCommand::NoteOn {
+                channel,
+                note,
+                velocity,
+            } => {
                 if *channel == 9 || *channel == 10 {
-                    let pad = if *note >= 36 { (*note as usize - 36) % 16 } else { *note as usize % 16 };
+                    let pad = if *note >= 36 {
+                        (*note as usize - 36) % 16
+                    } else {
+                        *note as usize % 16
+                    };
                     let ratio = (2.0f32).powf((*note as f32 - 60.0) / 12.0);
                     self.sampler.trigger(pad, *velocity, ratio);
                 } else {
-                    let p = self.cur; self.synth.note_on(*note, *velocity, &p, self.sr);
+                    let p = self.cur;
+                    self.synth.note_on(*note, *velocity, &p, self.sr);
                 }
             }
             AudioCommand::NoteOff { channel, note } => {
                 if *channel == 9 || *channel == 10 {
-                    let pad = if *note >= 36 { (*note as usize - 36) % 16 } else { *note as usize % 16 };
+                    let pad = if *note >= 36 {
+                        (*note as usize - 36) % 16
+                    } else {
+                        *note as usize % 16
+                    };
                     self.sampler.release(pad);
-                } else { self.synth.note_off(*note); }
+                } else {
+                    self.synth.note_off(*note);
+                }
             }
             AudioCommand::AllNotesOff => {
-                self.synth.all_off(); self.sampler.all_off();
+                self.synth.all_off();
+                self.sampler.all_off();
                 self.pending = [None; 64];
-                if self.resample.active && self.resample.unlimited { self.finish_resample(); }
+                if self.resample.active && self.resample.unlimited {
+                    self.finish_resample();
+                }
             }
             AudioCommand::SetParam { param, value } => {
-                if !value.is_finite() { return; }
+                if !value.is_finite() {
+                    return;
+                }
                 let i = pidx(*param);
                 let mut v = *value;
-                if *param == ParamId::Tempo { v = v.clamp(20.0, 300.0); }
+                if *param == ParamId::Tempo {
+                    v = v.clamp(20.0, 300.0);
+                }
                 self.target[i] = v;
                 match param {
-                    ParamId::Osc1Wave | ParamId::Osc2Wave | ParamId::Tempo | ParamId::SampleMode => {
+                    ParamId::Osc1Wave
+                    | ParamId::Osc2Wave
+                    | ParamId::Tempo
+                    | ParamId::SampleMode => {
                         self.cur[i] = v;
                     }
                     _ => {}
@@ -310,52 +418,85 @@ impl MasterEngine {
                 }
             }
             AudioCommand::SetSwing { value } => {
-                if value.is_finite() { self.target[pidx(ParamId::Swing)] = *value; }
+                if value.is_finite() {
+                    self.target[pidx(ParamId::Swing)] = *value;
+                }
             }
             AudioCommand::SetMasterGain { value } => {
-                if value.is_finite() { self.target[pidx(ParamId::MasterGain)] = *value; }
+                if value.is_finite() {
+                    self.target[pidx(ParamId::MasterGain)] = *value;
+                }
             }
-            AudioCommand::SelectPad { pad } => { self.selected_pad = (*pad).min(15); }
-            AudioCommand::LoadSample { pad, data, name, choke_group } => {
+            AudioCommand::SelectPad { pad } => {
+                self.selected_pad = (*pad).min(15);
+            }
+            AudioCommand::LoadSample {
+                pad,
+                data,
+                name,
+                choke_group,
+            } => {
                 if *pad < 16 {
                     let buf: Arc<Vec<f32>> = if data.len() % 2 == 1 {
                         let mut v = Vec::with_capacity(data.len() - 1);
                         v.extend_from_slice(&data[..data.len() - 1]);
                         Arc::new(v)
-                    } else { data.clone() };
+                    } else {
+                        data.clone()
+                    };
                     let p = &mut self.sampler.pads[*pad];
                     p.buffer = buf;
                     p.name = name.clone();
                     p.choke_group = *choke_group;
-                    p.active = false; p.env = 0.0; p.releasing = false; p.held = false;
+                    p.active = false;
+                    p.env = 0.0;
+                    p.releasing = false;
+                    p.held = false;
                 }
             }
             AudioCommand::TriggerPad { pad, velocity } => {
-                if *pad < 16 { self.sampler.trigger(*pad, *velocity, 1.0); }
+                if *pad < 16 {
+                    self.sampler.trigger(*pad, *velocity, 1.0);
+                }
             }
             AudioCommand::ReleasePad { pad } => {
-                if *pad < 16 { self.sampler.release(*pad); }
+                if *pad < 16 {
+                    self.sampler.release(*pad);
+                }
             }
             AudioCommand::ClearPad { pad } => {
                 if *pad < 16 {
                     let p = &mut self.sampler.pads[*pad];
                     p.buffer = Arc::new(Vec::new());
-                    p.name.clear(); p.active = false; p.env = 0.0; p.releasing = false; p.held = false;
+                    p.name.clear();
+                    p.active = false;
+                    p.env = 0.0;
+                    p.releasing = false;
+                    p.held = false;
                 }
             }
             AudioCommand::ArmResample { pad, bars } => {
                 let pad = (*pad).min(15);
                 let unlimited = !bars.is_finite() || *bars <= 0.0;
-                let target_frames = if unlimited { self.max_loop_frames }
-                    else { ((bars.max(1.0/16.0)) as f64 * self.spb()) as usize };
+                let target_frames = if unlimited {
+                    self.max_loop_frames
+                } else {
+                    ((bars.max(1.0 / 16.0)) as f64 * self.spb()) as usize
+                };
                 let target_frames = target_frames.clamp(1, self.max_loop_frames);
                 // Ensure a unique, sufficiently-capacity capture Arc (non-RT context: may allocate).
                 let need = target_frames * 2;
                 let unique = Arc::get_mut(&mut self.resample.capture);
                 match unique {
-                    Some(v) => { if v.capacity() < need { v.reserve_exact(need - v.len()); } v.clear(); }
+                    Some(v) => {
+                        if v.capacity() < need {
+                            v.reserve_exact(need - v.len());
+                        }
+                        v.clear();
+                    }
                     None => {
-                        self.resample.capture = Arc::new(Vec::with_capacity(self.max_loop_frames * 2));
+                        self.resample.capture =
+                            Arc::new(Vec::with_capacity(self.max_loop_frames * 2));
                     }
                 }
                 self.resample.active = true;
@@ -365,7 +506,9 @@ impl MasterEngine {
                 self.resample.unlimited = unlimited;
                 self.resample.started = !self.playing;
                 if self.resample.started {
-                    if let Some(v) = Arc::get_mut(&mut self.resample.capture) { v.resize(need, 0.0); }
+                    if let Some(v) = Arc::get_mut(&mut self.resample.capture) {
+                        v.resize(need, 0.0);
+                    }
                 }
             }
             AudioCommand::Looper { track, action } => {
@@ -378,44 +521,82 @@ impl MasterEngine {
             }
             AudioCommand::SequencerToggle { enabled } => {
                 self.seq.enabled = *enabled;
-                if !*enabled { self.current_step = -1; }
+                if !*enabled {
+                    self.current_step = -1;
+                }
             }
-            AudioCommand::SequencerStep { channel, step, active, velocity, note, probability } => {
+            AudioCommand::SequencerStep {
+                channel,
+                step,
+                active,
+                velocity,
+                note,
+                probability,
+            } => {
                 if *channel < 16 && *step < 64 {
                     let s = &mut self.seq.patterns[self.seq.active_pattern.min(7)][*channel][*step];
                     let ms = s.micro_shift;
-                    *s = StepData { active: *active, velocity: *velocity, note: *note, probability: *probability, micro_shift: ms };
+                    *s = StepData {
+                        active: *active,
+                        velocity: *velocity,
+                        note: *note,
+                        probability: *probability,
+                        micro_shift: ms,
+                    };
                 }
             }
             AudioCommand::SequencerClearPattern { pattern } => {
                 if *pattern < 8 {
-                    for ch in 0..16 { for st in 0..64 { self.seq.patterns[*pattern][ch][st] = StepData::default(); } }
+                    for ch in 0..16 {
+                        for st in 0..64 {
+                            self.seq.patterns[*pattern][ch][st] = StepData::default();
+                        }
+                    }
                 }
             }
-            AudioCommand::SequencerSelectPattern { pattern } => { self.seq.active_pattern = (*pattern).min(7); }
-            AudioCommand::SequencerSelectChannel { channel } => { self.seq.selected_channel = (*channel).min(15); }
-            AudioCommand::SetSequencerLength { steps } => { self.seq.length = (*steps).clamp(1, 64); }
+            AudioCommand::SequencerSelectPattern { pattern } => {
+                self.seq.active_pattern = (*pattern).min(7);
+            }
+            AudioCommand::SequencerSelectChannel { channel } => {
+                self.seq.selected_channel = (*channel).min(15);
+            }
+            AudioCommand::SetSequencerLength { steps } => {
+                self.seq.length = (*steps).clamp(1, 64);
+            }
             AudioCommand::SequencerSetChannelSource { channel, source } => {
-                if *channel < 16 { self.seq.sources[*channel] = *source; }
+                if *channel < 16 {
+                    self.seq.sources[*channel] = *source;
+                }
             }
             AudioCommand::Panic => {
-                self.synth.panic(); self.sampler.panic();
+                self.synth.panic();
+                self.sampler.panic();
                 self.pending = [None; 64];
-                self.resample.active = false; self.resample.frames_done = 0;
+                self.resample.active = false;
+                self.resample.frames_done = 0;
             }
         }
     }
 
     pub fn process_block(&mut self, out: &mut [f32]) {
         let frames = out.len() / 2;
-        if frames == 0 { return; }
+        if frames == 0 {
+            return;
+        }
         // param smoothing (one-pole per block; waves/mode/tempo snap)
         let coef = 1.0 - (-(frames as f32) / (0.02 * self.sr)).exp();
         for i in 0..45 {
             match i {
-                x if x == pidx(ParamId::Osc1Wave) || x == pidx(ParamId::Osc2Wave)
-                    || x == pidx(ParamId::SampleMode) || x == pidx(ParamId::Tempo) => { self.cur[i] = self.target[i]; }
-                _ => { self.cur[i] += (self.target[i] - self.cur[i]) * coef; }
+                x if x == pidx(ParamId::Osc1Wave)
+                    || x == pidx(ParamId::Osc2Wave)
+                    || x == pidx(ParamId::SampleMode)
+                    || x == pidx(ParamId::Tempo) =>
+                {
+                    self.cur[i] = self.target[i];
+                }
+                _ => {
+                    self.cur[i] += (self.target[i] - self.cur[i]) * coef;
+                }
             }
         }
         if !self.playing {
@@ -426,18 +607,24 @@ impl MasterEngine {
         let bpm = self.bpm();
         let spb = self.spb();
         let xf = (0.010 * self.sr) as usize; // 10ms
-        let mut sum_l = 0.0f32; let mut sum_r = 0.0f32;
-        let mut peak_l = 0.0f32; let mut peak_r = 0.0f32;
+        let mut sum_l = 0.0f32;
+        let mut sum_r = 0.0f32;
+        let mut peak_l = 0.0f32;
+        let mut peak_r = 0.0f32;
 
         for f in 0..frames {
             if self.playing {
                 self.dispatch_due();
                 if self.seq.enabled {
                     self.seq_countdown -= 1.0;
-                    if self.seq_countdown <= 0.0 { self.fire_step(); }
+                    if self.seq_countdown <= 0.0 {
+                        self.fire_step();
+                    }
                 }
                 if self.clock_pos >= self.next_bar_at {
-                    while self.next_bar_at <= self.clock_pos { self.next_bar_at += spb; }
+                    while self.next_bar_at <= self.clock_pos {
+                        self.next_bar_at += spb;
+                    }
                     self.looper.start_armed(bpm);
                     self.start_resample_if_pending();
                 }
@@ -460,7 +647,10 @@ impl MasterEngine {
             if self.resample.active && self.resample.started {
                 let idx = self.resample.frames_done * 2;
                 if let Some(v) = Arc::get_mut(&mut self.resample.capture) {
-                    if idx + 1 < v.len() { v[idx] = syn_l; v[idx + 1] = syn_r; }
+                    if idx + 1 < v.len() {
+                        v[idx] = syn_l;
+                        v[idx + 1] = syn_r;
+                    }
                 }
                 self.resample.frames_done += 1;
                 if self.resample.frames_done >= self.resample.target_frames {
@@ -468,20 +658,28 @@ impl MasterEngine {
                 }
             }
 
-            let mut lo_l = 0.0f32; let mut lo_r = 0.0f32;
+            let mut lo_l = 0.0f32;
+            let mut lo_r = 0.0f32;
             for t in 0..8 {
                 let (a, b) = self.looper.tick(t, inp_l, inp_r, xf);
-                lo_l += a; lo_r += b;
+                lo_l += a;
+                lo_r += b;
             }
 
             let (fl, fr) = self.fx.tick(inp_l + lo_l, inp_r + lo_r, &p, bpm);
             let mg = p[pidx(ParamId::MasterGain)].clamp(0.0, 2.0);
             let ol = fx::soft_limit(fl * mg);
             let orr = fx::soft_limit(fr * mg);
-            out[f * 2] = ol; out[f * 2 + 1] = orr;
-            sum_l += ol * ol; sum_r += orr * orr;
-            if ol.abs() > peak_l { peak_l = ol.abs(); }
-            if orr.abs() > peak_r { peak_r = orr.abs(); }
+            out[f * 2] = ol;
+            out[f * 2 + 1] = orr;
+            sum_l += ol * ol;
+            sum_r += orr * orr;
+            if ol.abs() > peak_l {
+                peak_l = ol.abs();
+            }
+            if orr.abs() > peak_r {
+                peak_r = orr.abs();
+            }
         }
         let inv = 1.0 / frames as f32;
         self.last_rms_l = (sum_l * inv).sqrt();
@@ -498,23 +696,46 @@ impl MasterEngine {
         for i in 0..8 {
             states[i] = self.looper.tracks[i].state;
             let len = self.looper.tracks[i].len_frames;
-            phase[i] = if len > 0 { (self.looper.tracks[i].pos % len) as f32 / len as f32 } else { 0.0 };
+            phase[i] = if len > 0 {
+                (self.looper.tracks[i].pos % len) as f32 / len as f32
+            } else {
+                0.0
+            };
+        }
+        let mut pad_loaded = [false; 16];
+        for i in 0..16 {
+            pad_loaded[i] = self.sampler.frames(i) > 0;
         }
         TelemetryFrame {
+            pad_loaded,
             playing: self.playing,
             bpm: self.bpm(),
             bar: total16 / 64,
             beat: (total16 / 4) % 4,
             step16: total16 % 64,
-            song_step: if self.current_step < 0 { 0 } else { self.current_step as u32 },
-            rms_l: self.last_rms_l, rms_r: self.last_rms_r,
-            peak_l: self.last_peak_l, peak_r: self.last_peak_r,
+            song_step: if self.current_step < 0 {
+                0
+            } else {
+                self.current_step as u32
+            },
+            rms_l: self.last_rms_l,
+            rms_r: self.last_rms_r,
+            peak_l: self.last_peak_l,
+            peak_r: self.last_peak_r,
             cpu_load: self.cpu_load,
             active_voices: self.synth.active_count,
             looper_states: states,
             looper_phase: phase,
-            current_step: if self.seq.enabled { self.current_step } else { -1 },
-            resampling_pad: if self.resample.active { self.resample.pad as i32 } else { -1 },
+            current_step: if self.seq.enabled {
+                self.current_step
+            } else {
+                -1
+            },
+            resampling_pad: if self.resample.active {
+                self.resample.pad as i32
+            } else {
+                -1
+            },
             selected_pad: self.selected_pad,
         }
     }
@@ -522,48 +743,81 @@ impl MasterEngine {
     // ---- non-RT host/storage accessors (call between blocks only) ----
 
     pub fn looper_track_data(&self, track: usize) -> Option<(Vec<f32>, f32)> {
-        if track >= 8 { return None; }
+        if track >= 8 {
+            return None;
+        }
         let tr = &self.looper.tracks[track];
         let n = tr.len_frames * 2;
         Some((tr.buffer[..n].to_vec(), self.sr))
     }
 
     pub fn pad_buffer(&self, pad: usize) -> Option<Arc<Vec<f32>>> {
-        if pad >= 16 { return None; }
+        if pad >= 16 {
+            return None;
+        }
         Some(self.sampler.pads[pad].buffer.clone())
     }
 
-    pub fn pad_count(&self) -> usize { 16 }
+    pub fn pad_count(&self) -> usize {
+        16
+    }
 
     pub fn apply_project(&mut self, p: &Project) {
         for (id, v) in &p.params {
-            self.handle_command(&AudioCommand::SetParam { param: *id, value: *v });
+            self.handle_command(&AudioCommand::SetParam {
+                param: *id,
+                value: *v,
+            });
         }
         self.handle_command(&AudioCommand::SetTempo { bpm: p.bpm });
         self.handle_command(&AudioCommand::SetSwing { value: p.swing });
-        self.handle_command(&AudioCommand::SetMasterGain { value: p.master_gain });
+        self.handle_command(&AudioCommand::SetMasterGain {
+            value: p.master_gain,
+        });
         for (ch, src) in p.channel_sources.iter().enumerate().take(16) {
-            self.handle_command(&AudioCommand::SequencerSetChannelSource { channel: ch, source: *src });
+            self.handle_command(&AudioCommand::SequencerSetChannelSource {
+                channel: ch,
+                source: *src,
+            });
         }
         // patterns/channels/steps copied directly to preserve micro_shift (no command carries it)
         for pat in 0..8 {
             for ch in 0..16 {
                 for st in 0..64 {
-                    if let Some(row) = p.patterns.get(pat).and_then(|r| r.get(ch)).and_then(|s| s.get(st)) {
+                    if let Some(row) = p
+                        .patterns
+                        .get(pat)
+                        .and_then(|r| r.get(ch))
+                        .and_then(|s| s.get(st))
+                    {
                         self.seq.patterns[pat][ch][st] = *row;
                     }
                 }
             }
         }
-        self.handle_command(&AudioCommand::SequencerSelectPattern { pattern: p.active_pattern });
-        self.handle_command(&AudioCommand::SetSequencerLength { steps: p.pattern_length });
-        self.handle_command(&AudioCommand::SequencerToggle { enabled: p.sequencer_enabled });
+        self.handle_command(&AudioCommand::SequencerSelectPattern {
+            pattern: p.active_pattern,
+        });
+        self.handle_command(&AudioCommand::SetSequencerLength {
+            steps: p.pattern_length,
+        });
+        self.handle_command(&AudioCommand::SequencerToggle {
+            enabled: p.sequencer_enabled,
+        });
     }
 
     pub fn snapshot_project(&self) -> Project {
-        let params: Vec<(ParamId, f32)> = ParamId::all().iter().map(|id| (*id, self.target[pidx(*id)])).collect();
-        let patterns: Vec<Vec<Vec<StepData>>> = (0..8).map(|pat|
-            (0..16).map(|ch| self.seq.patterns[pat][ch].to_vec()).collect()).collect();
+        let params: Vec<(ParamId, f32)> = ParamId::all()
+            .iter()
+            .map(|id| (*id, self.target[pidx(*id)]))
+            .collect();
+        let patterns: Vec<Vec<Vec<StepData>>> = (0..8)
+            .map(|pat| {
+                (0..16)
+                    .map(|ch| self.seq.patterns[pat][ch].to_vec())
+                    .collect()
+            })
+            .collect();
         Project {
             name: "Untitled".to_string(),
             bpm: self.bpm(),
@@ -581,12 +835,21 @@ impl MasterEngine {
 }
 
 impl Default for MasterEngine {
-    fn default() -> Self { Self::new(44100.0) }
+    fn default() -> Self {
+        Self::new(44100.0)
+    }
 }
 
 // PlayMode re-exported use guard (variant ints documented in sampler.rs)
 #[allow(dead_code)]
-fn _play_mode_ints() -> [PlayMode; 4] { [PlayMode::OneShot, PlayMode::Gate, PlayMode::Loop, PlayMode::Reverse] }
+fn _play_mode_ints() -> [PlayMode; 4] {
+    [
+        PlayMode::OneShot,
+        PlayMode::Gate,
+        PlayMode::Loop,
+        PlayMode::Reverse,
+    ]
+}
 
 #[cfg(test)]
 mod tests {
@@ -598,16 +861,30 @@ mod tests {
         e.process_block(&mut out);
         out
     }
-    fn peak(buf: &[f32]) -> f32 { buf.iter().fold(0.0f32, |m, &x| m.max(x.abs())) }
-    fn finite(buf: &[f32]) -> bool { buf.iter().all(|x| x.is_finite()) }
+    fn peak(buf: &[f32]) -> f32 {
+        buf.iter().fold(0.0f32, |m, &x| m.max(x.abs()))
+    }
+    fn finite(buf: &[f32]) -> bool {
+        buf.iter().all(|x| x.is_finite())
+    }
 
     #[test]
     fn sine_saw_nonzero_finite() {
         let mut e = MasterEngine::new(44100.0);
         for wave in [0.0f32, 1.0, 2.0, 3.0] {
-            e.handle_command(&C::SetParam { param: P::Osc1Wave, value: wave });
-            e.handle_command(&C::SetParam { param: P::Osc1Level, value: 1.0 });
-            e.handle_command(&C::NoteOn { channel: 0, note: 69, velocity: 127 });
+            e.handle_command(&C::SetParam {
+                param: P::Osc1Wave,
+                value: wave,
+            });
+            e.handle_command(&C::SetParam {
+                param: P::Osc1Level,
+                value: 1.0,
+            });
+            e.handle_command(&C::NoteOn {
+                channel: 0,
+                note: 69,
+                velocity: 127,
+            });
             let out = render(&mut e, 4096);
             assert!(finite(&out) && peak(&out) > 0.01, "wave {wave} silent");
             e.handle_command(&C::AllNotesOff);
@@ -618,13 +895,27 @@ mod tests {
     #[test]
     fn envelope_decays_to_silence() {
         let mut e = MasterEngine::new(44100.0);
-        e.handle_command(&C::SetParam { param: P::AmpSustain, value: 0.0 });
-        e.handle_command(&C::NoteOn { channel: 0, note: 60, velocity: 120 });
+        e.handle_command(&C::SetParam {
+            param: P::AmpSustain,
+            value: 0.0,
+        });
+        e.handle_command(&C::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 120,
+        });
         let _ = render(&mut e, 44100);
-        e.handle_command(&C::NoteOff { channel: 0, note: 60 });
+        e.handle_command(&C::NoteOff {
+            channel: 0,
+            note: 60,
+        });
         let tail = render(&mut e, 44100);
         assert!(finite(&tail));
-        assert!(peak(&tail[tail.len() - 4096..]) < 0.01, "tail peak {}", peak(&tail[tail.len() - 4096..]));
+        assert!(
+            peak(&tail[tail.len() - 4096..]) < 0.01,
+            "tail peak {}",
+            peak(&tail[tail.len() - 4096..])
+        );
         assert_eq!(e.telemetry().active_voices, 0);
     }
 
@@ -633,7 +924,14 @@ mod tests {
         let mut e = MasterEngine::new(44100.0);
         e.handle_command(&C::SetTempo { bpm: 120.0 });
         e.handle_command(&C::SequencerToggle { enabled: true });
-        e.handle_command(&C::SequencerStep { channel: 0, step: 0, active: true, velocity: 127, note: 69, probability: 1.0 });
+        e.handle_command(&C::SequencerStep {
+            channel: 0,
+            step: 0,
+            active: true,
+            velocity: 127,
+            note: 69,
+            probability: 1.0,
+        });
         e.handle_command(&C::SetPlaying { playing: true });
         let out = render(&mut e, 8192);
         assert!(finite(&out) && peak(&out) > 0.01);
@@ -645,12 +943,25 @@ mod tests {
         let sr = 8000.0f32;
         let mut e = MasterEngine::new(sr);
         e.handle_command(&C::SetTempo { bpm: 240.0 });
-        e.handle_command(&C::SetParam { param: P::AmpSustain, value: 1.0 });
-        e.handle_command(&C::Looper { track: 0, action: LooperAction::ArmRecord });
+        e.handle_command(&C::SetParam {
+            param: P::AmpSustain,
+            value: 1.0,
+        });
+        e.handle_command(&C::Looper {
+            track: 0,
+            action: LooperAction::ArmRecord,
+        });
         // transport stopped => recording starts immediately
-        e.handle_command(&C::NoteOn { channel: 0, note: 69, velocity: 127 });
+        e.handle_command(&C::NoteOn {
+            channel: 0,
+            note: 69,
+            velocity: 127,
+        });
         let _ = render(&mut e, 4000); // 0.5s of synth into loop
-        e.handle_command(&C::Looper { track: 0, action: LooperAction::Play }); // finalizes partial loop
+        e.handle_command(&C::Looper {
+            track: 0,
+            action: LooperAction::Play,
+        }); // finalizes partial loop
         e.handle_command(&C::AllNotesOff);
         let tail = render(&mut e, 22050 / 2); // let synth release die, loop keeps playing
         assert!(finite(&tail));
@@ -661,10 +972,23 @@ mod tests {
     #[test]
     fn sampler_trigger_pad_produces_output() {
         let mut e = MasterEngine::new(44100.0);
-        let data: Vec<f32> = (0..4410).flat_map(|i| { let s = ((i as f32) * 0.05).sin() * 0.8; [s, s] }).collect();
-        e.handle_command(&C::LoadSample { pad: 0, data: Arc::new(data), name: "tone".into(), choke_group: 0 });
+        let data: Vec<f32> = (0..4410)
+            .flat_map(|i| {
+                let s = ((i as f32) * 0.05).sin() * 0.8;
+                [s, s]
+            })
+            .collect();
+        e.handle_command(&C::LoadSample {
+            pad: 0,
+            data: Arc::new(data),
+            name: "tone".into(),
+            choke_group: 0,
+        });
         assert_eq!(e.pad_count(), 16);
-        e.handle_command(&C::TriggerPad { pad: 0, velocity: 127 });
+        e.handle_command(&C::TriggerPad {
+            pad: 0,
+            velocity: 127,
+        });
         let out = render(&mut e, 2048);
         assert!(finite(&out) && peak(&out) > 0.01);
         assert_eq!(e.pad_buffer(0).unwrap().len(), 8820);
@@ -676,10 +1000,21 @@ mod tests {
         let mut e = MasterEngine::new(44100.0);
         for id in ParamId::all() {
             let v = if *id == P::Tempo { 300.0 } else { 1.0 };
-            e.handle_command(&C::SetParam { param: *id, value: v });
+            e.handle_command(&C::SetParam {
+                param: *id,
+                value: v,
+            });
         }
-        e.handle_command(&C::NoteOn { channel: 0, note: 60, velocity: 127 });
-        e.handle_command(&C::NoteOn { channel: 0, note: 96, velocity: 127 });
+        e.handle_command(&C::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 127,
+        });
+        e.handle_command(&C::NoteOn {
+            channel: 0,
+            note: 96,
+            velocity: 127,
+        });
         e.handle_command(&C::SequencerToggle { enabled: true });
         e.handle_command(&C::SetPlaying { playing: true });
         let out = render(&mut e, 44100);
@@ -689,7 +1024,11 @@ mod tests {
     #[test]
     fn tempo_change_finite() {
         let mut e = MasterEngine::new(44100.0);
-        e.handle_command(&C::NoteOn { channel: 0, note: 72, velocity: 127 });
+        e.handle_command(&C::NoteOn {
+            channel: 0,
+            note: 72,
+            velocity: 127,
+        });
         let _ = render(&mut e, 4096);
         e.handle_command(&C::SetTempo { bpm: 87.5 });
         let out = render(&mut e, 8192);
@@ -702,12 +1041,28 @@ mod tests {
         let sr = 8000.0f32;
         let mut e = MasterEngine::new(sr);
         e.handle_command(&C::SetTempo { bpm: 240.0 }); // 4 bars = 4s; stop early via Play below
-        e.handle_command(&C::SetParam { param: P::AmpSustain, value: 1.0 });
-        e.handle_command(&C::Looper { track: 1, action: LooperAction::ArmRecord });
-        e.handle_command(&C::NoteOn { channel: 0, note: 69, velocity: 127 });
+        e.handle_command(&C::SetParam {
+            param: P::AmpSustain,
+            value: 1.0,
+        });
+        e.handle_command(&C::Looper {
+            track: 1,
+            action: LooperAction::ArmRecord,
+        });
+        e.handle_command(&C::NoteOn {
+            channel: 0,
+            note: 69,
+            velocity: 127,
+        });
         let _ = render(&mut e, 4000);
-        e.handle_command(&C::Looper { track: 1, action: LooperAction::Play }); // Recording -> Playing (partial len kept)
-        e.handle_command(&C::NoteOff { channel: 0, note: 69 });
+        e.handle_command(&C::Looper {
+            track: 1,
+            action: LooperAction::Play,
+        }); // Recording -> Playing (partial len kept)
+        e.handle_command(&C::NoteOff {
+            channel: 0,
+            note: 69,
+        });
         let _ = render(&mut e, 44100 / 8);
         let (data, rate) = e.looper_track_data(1).expect("track data");
         assert_eq!(rate, sr);

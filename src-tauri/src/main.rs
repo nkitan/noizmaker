@@ -7,12 +7,16 @@ mod storage;
 use tauri::{Emitter, Manager};
 
 fn main() {
-    let (tel_tx, tel_rx) = rtrb::RingBuffer::<protocol::TelemetryFrame>::new(256).split();
-    let host = audio_host::AudioHost::start(audio_host::AudioSettings::default(), tel_tx)
-        .expect("audio host start failed — check output device");
+    let (tel_tx, tel_rx) = rtrb::RingBuffer::<protocol::TelemetryFrame>::new(256);
+    let host = audio_host::AudioHostHandle::spawn();
+    if let Err(e) = host.start(audio_host::AudioSettings::default(), tel_tx) {
+        eprintln!(
+            "[audio] start failed: {e} (UI will still load; pick a device in Audio Settings)"
+        );
+    }
 
     let state = ipc::AppState {
-        host: std::sync::Mutex::new(Some(host)),
+        host,
         midi: std::sync::Mutex::new(None),
         midi_mode: std::sync::Mutex::new("looper".into()),
         sample_names: std::sync::Mutex::new(vec![String::new(); 16]),
@@ -44,27 +48,36 @@ fn main() {
                     std::thread::sleep(std::time::Duration::from_millis(16));
                 }
             });
-            // Auto-connect Launchkey if present at launch (hot-plug handled by UI retry).
+            // Hot-plug watcher: (re)connect the Launchkey whenever it appears.
             let handle2 = app.handle().clone();
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(300));
                 let st = handle2.state::<ipc::AppState>();
-                if let Ok(mut g) = st.midi.lock() {
-                    if g.is_none() {
-                        let host_tx = st
-                            .host
-                            .lock()
-                            .ok()
-                            .and_then(|h| h.as_ref().map(|x| x.cmd_tx.clone()));
-                        if let Some(htx) = host_tx {
-                            let (mtx, mrx) = std::sync::mpsc::channel();
-                            std::thread::spawn(move || {
-                                while let Ok(c) = mrx.recv() {
-                                    let _ = htx.send(c);
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    let connected = st.midi.lock().map(|g| g.is_some()).unwrap_or(false);
+                    if connected {
+                        continue;
+                    }
+                    {
+                        let host = st.host.clone();
+                        let (mtx, mrx) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            while let Ok(c) = mrx.recv() {
+                                host.send_cmd(c);
+                            }
+                        });
+                        if let Ok(d) = midi_mk4::Launchkey::connect(mtx) {
+                            if let Ok(mut g) = st.midi.lock() {
+                                if g.is_none() {
+                                    let mode = st.midi_mode.lock().unwrap().clone();
+                                    let mut d = d;
+                                    d.set_mode(match mode.as_str() {
+                                        "sampler" => midi_mk4::PadMode::Sampler,
+                                        "sequencer" => midi_mk4::PadMode::Sequencer,
+                                        _ => midi_mk4::PadMode::Looper,
+                                    });
+                                    *g = Some(d);
                                 }
-                            });
-                            if let Ok(d) = midi_mk4::Launchkey::connect(mtx) {
-                                *g = Some(d);
                             }
                         }
                     }
@@ -94,10 +107,12 @@ fn main() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
                 let st = window.state::<ipc::AppState>();
-                if let Ok(mut g) = st.midi.lock() {
-                    if let Some(mut d) = g.take() {
-                        d.shutdown();
-                    }
+                let driver = {
+                    let mut g = st.midi.lock().unwrap();
+                    g.take()
+                };
+                if let Some(d) = driver {
+                    d.shutdown();
                 }
             }
         })
@@ -111,12 +126,50 @@ fn main() {
 fn sync_hardware_leds(state: &ipc::AppState, f: &protocol::TelemetryFrame) {
     use protocol::LoopState;
     let mode = state.midi_mode.lock().unwrap().clone();
-    if mode != "looper" {
-        return;
-    }
     if let Ok(mut g) = state.midi.lock() {
         if let Some(d) = g.as_mut() {
             let mut leds = [midi_mk4::PadLed::off(); 16];
+            if mode == "sampler" {
+                for i in 0..16 {
+                    leds[i] = if f.pad_loaded[i] {
+                        if i == f.selected_pad {
+                            midi_mk4::PadLed::solid(midi_mk4::color_index(255, 170, 40))
+                        } else {
+                            midi_mk4::PadLed::solid(midi_mk4::color_index(40, 255, 80))
+                        }
+                    } else if i == f.selected_pad {
+                        midi_mk4::PadLed::pulse(midi_mk4::color_index(255, 170, 40))
+                    } else {
+                        midi_mk4::PadLed::off()
+                    };
+                }
+                if f.resampling_pad >= 0 && (f.resampling_pad as usize) < 16 {
+                    leds[f.resampling_pad as usize] =
+                        midi_mk4::PadLed::flash(midi_mk4::color_index(255, 40, 40));
+                }
+                let _ = d.set_pad_leds(leds);
+                return;
+            }
+            if mode == "sequencer" {
+                // Playhead sweep across the 16 pads; white at the current step.
+                if f.current_step >= 0 {
+                    let cur = (f.current_step % 16) as usize;
+                    for i in 0..16 {
+                        leds[i] = if i == cur {
+                            midi_mk4::PadLed::solid(midi_mk4::color_index(240, 240, 240))
+                        } else if i % 4 == 0 {
+                            midi_mk4::PadLed::solid(midi_mk4::color_index(60, 60, 90))
+                        } else {
+                            midi_mk4::PadLed::off()
+                        };
+                    }
+                }
+                let _ = d.set_pad_leds(leds);
+                return;
+            }
+            if mode != "looper" {
+                return;
+            }
             for t in 0..8 {
                 leds[t] = match f.looper_states[t] {
                     LoopState::Empty => midi_mk4::PadLed::off(),
