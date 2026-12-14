@@ -1,0 +1,22 @@
+[package]
+name = "noizmaker"
+version.workspace = true
+edition.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde.workspace = true
+serde_json.workspace = true
+cpal = "0.15"
+rtrb.workspace = true
+hound = "3"
+protocol = { path = "../crates/protocol" }
+dsp-engine = { path = "../crates/dsp-engine" }
+midi-mk4 = { path = "../crates/midi-mk4" }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+default = ["custom-protocol"]
