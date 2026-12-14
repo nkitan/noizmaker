@@ -348,6 +348,14 @@ pub fn connect_hardware(state: State<'_, AppState>) -> Result<Value, String> {
         _ => midi_mk4::PadMode::Looper,
     });
     *state.midi.lock().unwrap() = Some(driver);
+    state.host.send_cmd(protocol::AudioCommand::AllNotesOff);
+    {
+        let host2 = state.host.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1800));
+            host2.send_cmd(protocol::AudioCommand::AllNotesOff);
+        });
+    }
     Ok(
         json!({ "connected": true, "name": "Launchkey Mini 25 MK4", "mode": *state.midi_mode.lock().unwrap() }),
     )
