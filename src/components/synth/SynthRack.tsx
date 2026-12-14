@@ -12,7 +12,7 @@ function WaveSelect({ paramId, label }: { paramId: string; label: string }) {
   return <div className="flex flex-col gap-1">
     <div className="text-[9px] tracking-widest text-zinc-500">{label}</div>
     <div className="flex gap-1">{WAVES.map((w, i) => <button key={w} onClick={() => setParam(paramId, i)}
-      className={cn("flex-1 rounded border px-1 py-1 font-mono text-[10px]", Math.round(v) === i ? "border-amber-500 bg-amber-500/20 text-amber-200" : "border-zinc-800 bg-zinc-900 text-zinc-500 hover:text-zinc-200")}>{w}</button>)}</div>
+      className={cn("hw-btn flex-1 rounded border px-1 py-1 font-mono text-[10px]", Math.round(v) === i ? "border-amber-500 bg-amber-500/25 text-amber-200 shadow-[inset_0_2px_5px_rgba(0,0,0,.5)]" : "border-zinc-800 bg-zinc-900 text-zinc-500 hover:text-zinc-200")}>{w}</button>)}</div>
   </div>;
 }
 function Knob({ id, size }: { id: string; size?: number }) {

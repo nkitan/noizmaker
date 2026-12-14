@@ -4,7 +4,7 @@ export function StepButton({ active, velocity, isPlayhead, isSelected, step, onT
   const beat = Math.floor(step / 4) % 4 === 0;
   const v = Math.max(0, Math.min(1, velocity / 127));
   return <button aria-label={label} title={`Step ${step + 1} · vel ${velocity}`}
-    className={cn("step-btn relative h-7 flex-1 rounded-[3px] border text-[8px] font-mono",
+    className={cn("step-btn hw-step relative h-7 flex-1 rounded-[4px] border text-[8px] font-mono",
       active ? "border-amber-400 bg-amber-500 text-zinc-950" : beat ? "border-zinc-700 bg-zinc-800/90 hover:bg-zinc-700" : "border-zinc-800 bg-zinc-900 hover:bg-zinc-800",
       isSelected && "ring-1 ring-white/70", isPlayhead && "ring-2 ring-green-400 brightness-125 z-10")}
     style={active ? { background: `rgba(245,158,11,${.45 + v * .55})` } : undefined}
