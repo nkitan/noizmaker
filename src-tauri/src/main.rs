@@ -58,14 +58,35 @@ fn main() {
                     std::thread::sleep(std::time::Duration::from_millis(30));
                 }
             });
-            // Hot-plug watcher: (re)connect the Launchkey whenever it appears.
+            // Hot-plug watcher: (re)connect the Launchkey whenever it appears;
+            // on disappearance, drop the driver and stop stuck audio.
             let handle2 = app.handle().clone();
             std::thread::spawn(move || {
                 let st = handle2.state::<ipc::AppState>();
+                let mut missing = 0u32;
                 loop {
                     std::thread::sleep(std::time::Duration::from_millis(1500));
                     let connected = st.midi.lock().map(|g| g.is_some()).unwrap_or(false);
                     if connected {
+                        // Disconnect detection: port vanished twice in a row.
+                        let present = midi_mk4::scan_ports().iter().any(|n| n.to_ascii_lowercase().contains("launchkey"));
+                        if present {
+                            missing = 0;
+                            continue;
+                        }
+                        missing += 1;
+                        if missing < 2 {
+                            continue;
+                        }
+                        missing = 0;
+                        let driver = { st.midi.lock().map(|mut g| g.take()).ok().flatten() };
+                        drop(driver);
+                        // Unplug must not leave a drone/pattern running.
+                        st.host.send_cmd(protocol::AudioCommand::AllNotesOff);
+                        st.host.send_cmd(protocol::AudioCommand::SetPlaying { playing: false });
+                        if std::env::var_os("NOIZMAKER_MIDI_DEBUG").is_some() {
+                            eprintln!("[midi] controller gone: driver dropped, notes off, transport stopped");
+                        }
                         continue;
                     }
                     {
@@ -87,6 +108,15 @@ fn main() {
                                         _ => midi_mk4::PadMode::Looper,
                                     });
                                     *g = Some(d);
+                                    // Kill any voices the plug-in burst may
+                                    // have stuck before the driver gated it,
+                                    // plus a delayed pass for late bursts.
+                                    st.host.send_cmd(protocol::AudioCommand::AllNotesOff);
+                                    let host2 = st.host.clone();
+                                    std::thread::spawn(move || {
+                                        std::thread::sleep(std::time::Duration::from_millis(1800));
+                                        host2.send_cmd(protocol::AudioCommand::AllNotesOff);
+                                    });
                                 }
                             }
                         }

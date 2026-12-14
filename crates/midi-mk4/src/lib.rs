@@ -114,7 +114,7 @@ pub fn param_range(param: ParamId) -> (f32, f32) {
 
 /// DAW-mode button CCs (Programmer's Reference, "The surface in DAW mode";
 /// buttons report on channel 1, value 127 press / 0 release). Mini SKUs only
-/// have Play + Record physically; Stop there is Shift+Play (toggle below).
+/// have Play + Record physically (no Stop button): Play toggles transport.
 pub const CC_TRACK_LEFT: u8 = 0x67;
 pub const CC_TRACK_RIGHT: u8 = 0x66;
 pub const CC_TRACK_LEFT_SHIFTED: u8 = 0x6D; // device sends instead while Shift held
@@ -168,7 +168,8 @@ pub fn translate_transport(
     }
     let sel = selected_pad.min(15);
     Some(match cc {
-        CC_PLAY => AudioCommand::SetPlaying { playing: if shift { !playing } else { true } },
+        // Mini SKUs have no Stop button: Play toggles transport.
+        CC_PLAY => AudioCommand::SetPlaying { playing: !playing },
         CC_STOP => AudioCommand::SetPlaying { playing: false },
         CC_RECORD => {
             if mode == PadMode::Looper && !shift {
@@ -345,14 +346,38 @@ struct Shared {
     seq_enabled: AtomicBool,
     pattern: AtomicUsize,
     pad_layout: AtomicU8,
+    /// Connection instant: the device emits a burst of state-sync messages
+    /// (button/encoder reports, sometimes a Real-Time Start) right after
+    /// DAW entry. Transport presses and note-ons inside this window are
+    /// ignored so plug-in alone cannot start the sequencer or stick notes.
+    born: Mutex<std::time::Instant>,
     encoder_values: Mutex<[f32; 8]>,
     encoder_abs: Mutex<[i32; 8]>,
 }
 impl Shared {
-    fn new() -> Self { Self { mode: AtomicU8::new(0), shift: AtomicBool::new(false), selected_channel: AtomicUsize::new(0), playing: AtomicBool::new(false), seq_enabled: AtomicBool::new(true), pattern: AtomicUsize::new(0), pad_layout: AtomicU8::new(PAD_LAYOUT_DAW), encoder_values: Mutex::new([0.5; 8]), encoder_abs: Mutex::new([-999; 8]) } }
+    fn new() -> Self { Self { mode: AtomicU8::new(0), shift: AtomicBool::new(false), selected_channel: AtomicUsize::new(0), playing: AtomicBool::new(false), seq_enabled: AtomicBool::new(true), pattern: AtomicUsize::new(0), pad_layout: AtomicU8::new(PAD_LAYOUT_DAW), born: Mutex::new(std::time::Instant::now()), encoder_values: Mutex::new([0.5; 8]), encoder_abs: Mutex::new([-999; 8]) } }
 }
 
-fn push(tx: &std::sync::mpsc::Sender<AudioCommand>, cmd: AudioCommand) { let _ = tx.send(cmd); }
+fn push(tx: &std::sync::mpsc::Sender<AudioCommand>, cmd: AudioCommand) {
+    if midi_debug() {
+        eprintln!("[midi:cmd] {cmd:?}");
+    }
+    let _ = tx.send(cmd);
+}
+
+/// True during the post-connect state-sync burst (see Shared::born).
+fn handshake_elapsed(shared: &Shared) -> std::time::Duration {
+    shared.born.lock().unwrap_or_else(|e| e.into_inner()).elapsed()
+}
+fn in_handshake(shared: &Shared) -> bool {
+    handshake_elapsed(shared) < std::time::Duration::from_millis(3000)
+}
+fn in_handshake_notes(shared: &Shared) -> bool {
+    handshake_elapsed(shared) < std::time::Duration::from_millis(2000)
+}
+fn reset_handshake(shared: &Shared) {
+    *shared.born.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
+}
 
 fn daw_in_name(names: &[String]) -> Option<String> { names.iter().find(|n| n.to_ascii_lowercase().contains("daw")).cloned() }
 fn daw_out_name(names: &[String]) -> Option<String> { daw_in_name(names) }
@@ -381,13 +406,20 @@ fn push_encoder(tx: &std::sync::mpsc::Sender<AudioCommand>, shared: &Shared, mod
     push(tx, AudioCommand::SetParam { param, value: mn + norm * (mx - mn) });
 }
 
-fn handle_keys(tx: &std::sync::mpsc::Sender<AudioCommand>, msg: &[u8]) {
+fn handle_keys(tx: &std::sync::mpsc::Sender<AudioCommand>, shared: &Shared, msg: &[u8]) {
     dbg_log("keys", msg);
     if msg.len() == 1 {
         // Standalone-mode transport on Mini SKUs is MIDI Real-Time Start/Stop.
         match msg[0] {
-            0xFA => push(tx, AudioCommand::SetPlaying { playing: true }),
-            0xFC => push(tx, AudioCommand::SetPlaying { playing: false }),
+            0xFA if !in_handshake(shared) => {
+                let now = !shared.playing.load(Ordering::Relaxed);
+                shared.playing.store(now, Ordering::Relaxed);
+                push(tx, AudioCommand::SetPlaying { playing: now });
+            }
+            0xFC if !in_handshake(shared) => {
+                shared.playing.store(false, Ordering::Relaxed);
+                push(tx, AudioCommand::SetPlaying { playing: false });
+            }
             _ => {}
         }
         return;
@@ -395,6 +427,7 @@ fn handle_keys(tx: &std::sync::mpsc::Sender<AudioCommand>, msg: &[u8]) {
     if msg.len() < 3 { return; }
     match msg[0] & 0xF0 {
         0x90 if msg[2] > 0 => {
+            if in_handshake_notes(shared) { return; } // plug-in burst: no stuck notes
             let ch = msg[0] & 0x0F;
             // Drum-layout pads arrive here as ch10 notes 36..51 (standalone).
             if ch == 9 {
@@ -424,8 +457,15 @@ fn handle_daw(tx: &std::sync::mpsc::Sender<AudioCommand>, shared: &Shared, msg: 
     dbg_log("daw", msg);
     if msg.len() == 1 {
         match msg[0] {
-            0xFA => { shared.playing.store(true, Ordering::Relaxed); push(tx, AudioCommand::SetPlaying { playing: true }); }
-            0xFC => { shared.playing.store(false, Ordering::Relaxed); push(tx, AudioCommand::SetPlaying { playing: false }); }
+            0xFA if !in_handshake(shared) => {
+                let now = !shared.playing.load(Ordering::Relaxed);
+                shared.playing.store(now, Ordering::Relaxed);
+                push(tx, AudioCommand::SetPlaying { playing: now });
+            }
+            0xFC if !in_handshake(shared) => {
+                shared.playing.store(false, Ordering::Relaxed);
+                push(tx, AudioCommand::SetPlaying { playing: false });
+            }
             _ => {}
         }
         return;
@@ -443,6 +483,7 @@ fn handle_daw(tx: &std::sync::mpsc::Sender<AudioCommand>, shared: &Shared, msg: 
             let is_pad = matches!(pad, Some(_))
                 && ((0x60..=0x77).contains(&msg[1]) || ch == 9);
             if is_pad {
+                if vel > 0 && in_handshake_notes(shared) { return; }
                 let pad = pad.unwrap();
                 let selch = shared.selected_channel.load(Ordering::Relaxed);
                 if vel > 0 {
@@ -453,8 +494,12 @@ fn handle_daw(tx: &std::sync::mpsc::Sender<AudioCommand>, shared: &Shared, msg: 
                     }
                     if let Some(cmd) = translate_pad_shifted(mode, pad, vel, selch, shift) { push(tx, cmd); }
                 } else if let Some(cmd) = translate_pad_release(mode, pad) { push(tx, cmd); }
+            } else if ch == 15 && (msg[1] == 11 || msg[1] == 12) {
+                // Echo of our ENTER_DAW / feature-enable (9F 0Bh/0Ch 7Fh):
+                // never a performance note.
+                if vel > 0 && midi_debug() { eprintln!("[midi:daw] handshake echo ignored note={}", msg[1]); }
             } else {
-                handle_keys(tx, msg);
+                handle_keys(tx, shared, msg);
             }
         }
         0xB0 => {
@@ -463,25 +508,31 @@ fn handle_daw(tx: &std::sync::mpsc::Sender<AudioCommand>, shared: &Shared, msg: 
             let channel = msg[0] & 0x0F;
             // Shift state reports (ch7 feature reports): this is how the
             // physical Shift button reaches the host in DAW mode.
-            if cc == CC_SHIFT || cc == CC_SHIFT_ALT {
+            if (cc == CC_SHIFT || cc == CC_SHIFT_ALT) && (channel == 6 || cc == CC_SHIFT_ALT) {
                 shared.shift.store(value > 0, Ordering::Relaxed);
                 return;
             }
             // Layout reports from the device (user pressed Shift+pad on the
             // hardware itself): track pad layout so drum notes decode right.
-            if cc == CC_PAD_LAYOUT || cc == CC_PAD_LAYOUT_ALT {
+            if (cc == CC_PAD_LAYOUT || cc == CC_PAD_LAYOUT_ALT) && channel == 6 {
                 shared.pad_layout.store(value, Ordering::Relaxed);
                 return;
             }
-            if cc == CC_ENC_LAYOUT || cc == CC_ENC_LAYOUT_ALT || cc == CC_FADER_LAYOUT {
+            if (cc == CC_ENC_LAYOUT || cc == CC_ENC_LAYOUT_ALT || cc == CC_FADER_LAYOUT) && channel == 6 {
                 return; // encoding (absolute vs relative) handled per-message below
             }
-            if cc == CC_DAW_DRUM_RACK {
+            if cc == CC_DAW_DRUM_RACK && channel == 6 {
                 shared.pad_layout.store(if value > 0 { PAD_LAYOUT_DAW_DRUM } else { PAD_LAYOUT_DAW }, Ordering::Relaxed);
                 return;
             }
-            // Transport / navigation buttons (channel 1 per spec; accept any).
-            if let Some(cmd) = translate_transport(
+            // Transport / navigation buttons report on channel 1 only (B0h).
+            // Feature CCs on B6h share numbers (115 = external feedback,
+            // 116-118 = power-on defaults) and must never act as transport.
+            if channel == 0 && in_handshake(shared) {
+                if midi_debug() { eprintln!("[midi:daw] handshake burst suppressed cc={cc} v={value}"); }
+                return;
+            }
+            let transport_cmd = if channel == 0 { translate_transport(
                 cc,
                 value,
                 shift,
@@ -491,7 +542,8 @@ fn handle_daw(tx: &std::sync::mpsc::Sender<AudioCommand>, shared: &Shared, msg: 
                 shared.seq_enabled.load(Ordering::Relaxed),
                 shared.pattern.load(Ordering::Relaxed),
                 shared.selected_channel.load(Ordering::Relaxed),
-            ) {
+            ) } else { None };
+            if let Some(cmd) = transport_cmd {
                 match &cmd {
                     AudioCommand::SetPlaying { playing } => shared.playing.store(*playing, Ordering::Relaxed),
                     AudioCommand::SequencerToggle { enabled } => shared.seq_enabled.store(*enabled, Ordering::Relaxed),
@@ -564,7 +616,7 @@ impl Launchkey {
             let tx2 = tx.clone(); let sh = shared.clone();
             let is_daw_port = daw_in.as_ref() == Some(p);
             let conn = input.connect(p, "midi-mk4-keys", move |_, msg: &[u8], _| {
-                if is_daw_port { handle_daw(&tx2, &sh, msg); } else { handle_keys(&tx2, msg); }
+                if is_daw_port { handle_daw(&tx2, &sh, msg); } else { handle_keys(&tx2, &sh, msg); }
             }, ()).map_err(|e| format!("connect keys: {e}"))?;
             keys_conn = Some(conn);
         }
@@ -582,6 +634,7 @@ impl Launchkey {
         if midi_debug() {
             eprintln!("[midi] connected launchkey={:?} daw_in={:?} daw_out={:?} keys={:?}", is_launch("x"), daw_in_name(&in_names), daw_out_name(&out_names), keys_port_name(&in_names));
         }
+        reset_handshake(&shared);
         let _ = out_conn.send(&ENTER_DAW);
         let _ = out_conn.send(&[0x9F, 0x0B, 0x7F]); // enable feature controls
         let _ = out_conn.send(&[0xB6, CC_DAW_DRUM_RACK, 0]); // pads = DAW layout (notes 60h..77h)
@@ -597,6 +650,7 @@ impl Launchkey {
     pub fn is_connected(&self) -> bool { self.connected && self.out_conn.is_some() }
     /// (Re)send the DAW-mode handshake; harmless if already in DAW mode.
     pub fn ensure_daw_mode(&mut self) {
+        reset_handshake(&self.shared);
         if let Some(out) = self.out_conn.as_mut() { let _ = out.send(&ENTER_DAW); }
     }
     pub fn set_mode(&mut self, mode: PadMode) {
@@ -736,7 +790,9 @@ mod tests {
         let tr = |cc, val, shift, mode, pad, playing, seq, pat, chn| {
             translate_transport(cc, val, shift, mode, pad, playing, seq, pat, chn)
         };
+        // Play toggles (Mini has no Stop button): stopped->play, playing->stop.
         assert!(matches!(tr(115, 127, false, PadMode::Sampler, 0, false, true, 0, 0), Some(AudioCommand::SetPlaying { playing: true })));
+        assert!(matches!(tr(115, 127, false, PadMode::Sampler, 0, true, true, 0, 0), Some(AudioCommand::SetPlaying { playing: false })));
         assert!(matches!(tr(116, 127, false, PadMode::Sampler, 0, true, true, 0, 0), Some(AudioCommand::SetPlaying { playing: false })));
         // Shift+Play = pause/continue toggle (also Mini's Stop).
         assert!(matches!(tr(115, 127, true, PadMode::Sampler, 0, true, true, 0, 0), Some(AudioCommand::SetPlaying { playing: false })));
