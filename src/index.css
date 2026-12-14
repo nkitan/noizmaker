@@ -15,14 +15,112 @@ body {
 ::-webkit-scrollbar-thumb:hover { background: #ff9f1a; }
 ::-webkit-scrollbar-track { background: transparent; }
 
-input[type="range"] { -webkit-appearance: none; appearance: none; background: transparent; cursor: pointer; }
-input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: #27272a; }
-input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 2px;
-  background: #d4d4d8; border: 1px solid #09090b; box-shadow: 0 1px 2px rgba(0,0,0,.6);
+/* ---- hardware faders: inset groove track + chunky grip thumb ---- */
+input[type="range"] { -webkit-appearance: none; appearance: none; background: transparent; cursor: pointer; height: 18px; }
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px; border-radius: 3px; background: linear-gradient(180deg, #0a0a0c, #1e1e22 55%, #101012);
+  box-shadow: inset 0 1px 3px rgba(0,0,0,.9), inset 0 -1px 0 rgba(255,255,255,.07), 0 1px 0 rgba(255,255,255,.05);
 }
-input[type="range"]::-moz-range-track { height: 4px; border-radius: 2px; background: #27272a; }
-input[type="range"]::-moz-range-thumb { width: 11px; height: 11px; border-radius: 2px; background: #d4d4d8; border: 1px solid #09090b; }
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 13px; height: 17px; margin-top: -5.5px; border-radius: 3px;
+  background:
+    linear-gradient(90deg, transparent 42%, rgba(0,0,0,.55) 42%, rgba(0,0,0,.55) 58%, transparent 58%),
+    repeating-linear-gradient(90deg, #4b4b53 0 2px, #2e2e34 2px 4px);
+  border: 1px solid #050506;
+  box-shadow: inset 0 1px 1px rgba(255,255,255,.35), inset 0 -2px 3px rgba(0,0,0,.6), 0 3px 5px rgba(0,0,0,.65);
+}
+input[type="range"]:active::-webkit-slider-thumb { box-shadow: inset 0 1px 1px rgba(255,255,255,.3), inset 0 -2px 3px rgba(0,0,0,.6), 0 1px 2px rgba(0,0,0,.7); }
+input[type="range"]::-moz-range-track {
+  height: 6px; border-radius: 3px; background: linear-gradient(180deg, #0a0a0c, #1e1e22 55%, #101012);
+  box-shadow: inset 0 1px 3px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.05);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 12px; height: 16px; border-radius: 3px; border: 1px solid #050506;
+  background:
+    linear-gradient(90deg, transparent 42%, rgba(0,0,0,.55) 42%, rgba(0,0,0,.55) 58%, transparent 58%),
+    repeating-linear-gradient(90deg, #4b4b53 0 2px, #2e2e34 2px 4px);
+  box-shadow: inset 0 1px 1px rgba(255,255,255,.35), 0 3px 5px rgba(0,0,0,.65);
+}
+
+/* ---- hardware panels: brushed dark metal, raised edges ---- */
+.hw-panel {
+  background:
+    repeating-linear-gradient(0deg, rgba(255,255,255,.012) 0 1px, transparent 1px 3px),
+    linear-gradient(180deg, #26262c 0%, #1a1a1f 45%, #141417 100%);
+  border: 1px solid #000;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.08), inset 0 -1px 0 rgba(0,0,0,.7), inset 0 0 0 1px rgba(255,255,255,.03), 0 6px 18px rgba(0,0,0,.45);
+}
+.hw-panel-title {
+  color: #c8ccd6; letter-spacing: .16em;
+  text-shadow: 0 1px 0 rgba(0,0,0,.9), 0 -1px 0 rgba(255,255,255,.06);
+}
+
+/* ---- chunky hardware buttons: raised cap, thick bottom edge, press travel ---- */
+.hw-btn {
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -3px 5px rgba(0,0,0,.35), 0 3px 0 rgba(0,0,0,.55), 0 4px 8px rgba(0,0,0,.45);
+  border-bottom: 2px solid rgba(0,0,0,.6) !important;
+  transition: transform .06s ease, box-shadow .06s ease, filter .06s ease;
+}
+.hw-btn:hover { filter: brightness(1.12); }
+.hw-btn:active { transform: translateY(2px); box-shadow: inset 0 1px 3px rgba(0,0,0,.5), 0 1px 0 rgba(0,0,0,.55), 0 2px 4px rgba(0,0,0,.4); }
+
+/* ---- rubber MPC-style pads ---- */
+.hw-pad {
+  box-shadow:
+    inset 0 2px 2px rgba(255,255,255,.35), inset 0 -7px 10px rgba(0,0,0,.38),
+    inset 2px 0 4px rgba(255,255,255,.08), inset -2px 0 4px rgba(0,0,0,.25),
+    0 4px 0 rgba(0,0,0,.6), 0 7px 12px rgba(0,0,0,.55);
+  transition: transform .05s ease, box-shadow .05s ease, filter .05s ease;
+}
+.hw-pad:active, .hw-pad.pad-active {
+  transform: translateY(3px); filter: brightness(1.3) saturate(1.15);
+  box-shadow:
+    inset 0 2px 6px rgba(0,0,0,.45), inset 0 -2px 4px rgba(255,255,255,.12),
+    0 1px 0 rgba(0,0,0,.6), 0 2px 5px rgba(0,0,0,.5);
+}
+
+/* ---- sequencer step buttons (backlit keys) ---- */
+.hw-step {
+  box-shadow: inset 0 1px 1px rgba(255,255,255,.22), inset 0 -4px 5px rgba(0,0,0,.45), 0 2px 0 rgba(0,0,0,.6);
+  transition: transform .04s ease, box-shadow .04s ease, filter .04s ease;
+}
+.hw-step:active { transform: translateY(1.5px); box-shadow: inset 0 2px 4px rgba(0,0,0,.5), 0 0 0 rgba(0,0,0,.6); }
+
+/* ---- rotary knob: knurled rim + dished cap ---- */
+.hw-knob-body {
+  background:
+    radial-gradient(circle at 34% 28%, rgba(255,255,255,.38), rgba(255,255,255,.05) 42%, transparent 60%),
+    repeating-conic-gradient(from 0deg, #45454e 0deg 5deg, #242429 5deg 11deg),
+    #2a2a30;
+  box-shadow:
+    inset 0 2px 3px rgba(255,255,255,.3), inset 0 -5px 8px rgba(0,0,0,.65), inset 0 0 0 1px rgba(0,0,0,.7),
+    0 5px 9px rgba(0,0,0,.7), 0 1px 0 rgba(255,255,255,.08);
+}
+.hw-knob-cap {
+  background: radial-gradient(circle at 38% 32%, #5b5b64, #33333a 58%, #1d1d21);
+  box-shadow: inset 0 1px 2px rgba(255,255,255,.35), inset 0 -3px 5px rgba(0,0,0,.6), 0 1px 2px rgba(0,0,0,.6);
+}
+.hw-knob-press { filter: brightness(1.15); }
+
+/* ---- little LED/LCD readout under knobs ---- */
+.hw-readout {
+  background: linear-gradient(180deg, #050607, #0b0d0c);
+  border: 1px solid #000; border-radius: 3px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,.95), inset 0 -1px 0 rgba(255,255,255,.06), 0 1px 0 rgba(255,255,255,.05);
+  color: #ffb84d; text-shadow: 0 0 5px rgba(255,159,26,.65);
+}
+
+/* ---- piano keys: physical keybed ---- */
+.hw-key-w {
+  background: linear-gradient(180deg, #f4f2ec 0%, #e7e4da 78%, #cfccc0 100%);
+  box-shadow: inset 0 -6px 8px rgba(0,0,0,.18), inset 1px 0 0 rgba(255,255,255,.7), inset -1px 0 0 rgba(0,0,0,.12), 0 3px 4px rgba(0,0,0,.45);
+}
+.hw-key-w:active { transform: translateY(2px); box-shadow: inset 0 -2px 4px rgba(0,0,0,.25), 0 1px 2px rgba(0,0,0,.4); }
+.hw-key-b {
+  background: linear-gradient(180deg, #3a3a40 0%, #17171a 70%, #050506 100%);
+  box-shadow: inset 0 1px 1px rgba(255,255,255,.25), inset 0 -5px 7px rgba(0,0,0,.8), 0 4px 6px rgba(0,0,0,.65);
+}
+.hw-key-b:active { transform: translateY(2px); }
 input[type="number"]::-webkit-inner-spin-button { opacity: .4; }
 
 /* ---- hardware faceplate styling (3D deck + instrument panels) ---- */

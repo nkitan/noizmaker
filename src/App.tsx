@@ -12,7 +12,7 @@ import { ChannelRack } from "@/components/sequencer/ChannelRack";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { isTauri } from "@/lib/tauriBridge";
-import { Keyboard } from "lucide-react";
+import { Keyboard, Box, ChevronDown, ChevronUp } from "lucide-react";
 
 const PIANO_MAP: Record<string, number> = {
   KeyA: 0, KeyW: 1, KeyS: 2, KeyE: 3, KeyD: 4, KeyF: 5, KeyT: 6, KeyG: 7, KeyY: 8, KeyH: 9, KeyU: 10, KeyJ: 11, KeyK: 12, KeyO: 13, KeyL: 14, KeyP: 15, Semicolon: 16, Quote: 17,
@@ -59,6 +59,7 @@ function ShortcutsCard() {
 
 export default function App() {
   const init = useStudio(s => s.init); const mode = useStudio(s => s.mode); const hw = useStudio(s => s.hardware);
+  const [deckOpen, setDeckOpen] = React.useState(false);
   const playing = useStudio(s => s.playing); const t = useStudio(s => s.telemetry); const bpm = useStudio(s => s.bpm);
   React.useEffect(() => { init(); }, [init]);
   useKeyboard();
@@ -68,11 +69,22 @@ export default function App() {
     {!tauri && <div className="flex items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-200/90">
       <Badge variant="amber">DEMO MODE</Badge><span>Browser preview — built-in WebAudio engine. Desktop app (Tauri) drives the Rust DSP + Launchkey MK4.</span>
       <span className="ml-auto hidden md:inline font-mono text-[10px] text-amber-200/70">Space = play · click pads / piano to trigger sound</span></div>}
-    <section aria-label="3D Launchkey hardware deck" className="h-[300px] shrink-0 border-b border-zinc-800 p-2">
-      <React.Suspense fallback={<div className="instrument-panel flex h-full items-center justify-center"><span className="faceplate-label">Loading 3D deck…</span></div>}>
-        <Launchkey3D />
-      </React.Suspense>
-    </section>
+    <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800 bg-panel px-3 py-1">
+      <button type="button" onClick={() => setDeckOpen(o => !o)} aria-expanded={deckOpen}
+        className="hw-btn inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] font-medium text-zinc-200">
+        <Box className="h-3.5 w-3.5 text-amber-400" />
+        Launchkey Mini 25 MK4 — 3D deck
+        {deckOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+      </button>
+      <span className="hidden font-mono text-[10px] text-zinc-600 md:inline">{deckOpen ? "click pads & keys, drag encoders, drag to orbit" : "collapsed — controls below are hardware-styled; expand for the 3D model"}</span>
+    </div>
+    {deckOpen && (
+      <section aria-label="3D Launchkey hardware deck" className="h-[300px] shrink-0 border-b border-zinc-800 p-2">
+        <React.Suspense fallback={<div className="instrument-panel flex h-full items-center justify-center"><span className="faceplate-label">Loading 3D deck…</span></div>}>
+          <Launchkey3D />
+        </React.Suspense>
+      </section>
+    )}
     <div className="flex min-h-0 flex-1">
       <main className="min-w-0 flex-1 space-y-3 overflow-y-auto p-3">
         {mode === "looper" && <><LooperDeck /><PadGrid /><WaveformEditor /></>}

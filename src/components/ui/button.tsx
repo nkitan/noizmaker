@@ -12,5 +12,5 @@ export function Button({ className, variant = "default", size = "sm", ...p }: Re
     play: "bg-green-600 text-white hover:bg-green-500 border-green-700",
   };
   const s = { xs: "h-6 px-2 text-[11px]", sm: "h-7 px-2.5 text-xs", default: "h-8 px-3 text-xs", icon: "h-7 w-7 p-0" }[size];
-  return <button {...p} className={cn("inline-flex items-center justify-center gap-1.5 rounded-md border font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60 disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap", v[variant], s, className)} />;
+  return <button {...p} className={cn("hw-btn inline-flex items-center justify-center gap-1.5 rounded-md border font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60 disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap", v[variant], s, className)} />;
 }

@@ -232,49 +232,78 @@ fn host_thread(ctl_rx: mpsc::Receiver<HostCtl>, recorder: Arc<MasterRecorder>) {
     }
 }
 
-fn build_stream(
-    settings: AudioSettings,
+fn negotiate(
+    device: &cpal::Device,
+    want_sr: u32,
+    want_buf: u32,
+    device_name: &str,
+) -> Result<(StreamConfig, SampleFormat), String> {
+    let want_sr = want_sr.max(22050);
+    let mut best: Option<(i64, cpal::SupportedStreamConfigRange)> = None;
+    for r in device.supported_output_configs().map_err(|e| e.to_string())? {
+        let (mn, mx) = (r.min_sample_rate().0, r.max_sample_rate().0);
+        let rate_diff = if want_sr < mn { (mn - want_sr) as i64 } else if want_sr > mx { (want_sr - mx) as i64 } else { 0 };
+        let fmt_pen: i64 = match r.sample_format() {
+            SampleFormat::F32 => 0,
+            SampleFormat::F64 => 1,
+            SampleFormat::I32 | SampleFormat::U32 => 2,
+            SampleFormat::I16 | SampleFormat::U16 => 3,
+            _ => 4,
+        };
+        let ch_pen: i64 = if r.channels() >= 2 { 0 } else { 1000 };
+        let score = rate_diff * 10 + fmt_pen + ch_pen;
+        if best.as_ref().map(|(bs, _)| score < *bs).unwrap_or(true) {
+            best = Some((score, r));
+        }
+    }
+    let Some((_, range)) = best else {
+        // Fallback: device default config, honoring requested rate/buffer loosely.
+        let d = device.default_output_config().map_err(|e| e.to_string())?;
+        let fmt = d.sample_format();
+        let mut cfg = d.config();
+        cfg.sample_rate = cpal::SampleRate(want_sr);
+        cfg.buffer_size = BufferSize::Fixed(want_buf.max(256));
+        return Ok((cfg, fmt));
+    };
+    let format = range.sample_format();
+    let sr = want_sr.clamp(range.min_sample_rate().0, range.max_sample_rate().0);
+    let buffer = match range.buffer_size() {
+        cpal::SupportedBufferSize::Range { min, max } => {
+            // Linux ALSA (incl. PipeWire's plugin) busy-polls/xruns with tiny
+            // fixed buffers; enforce a sane floor there. ASIO/other hosts keep
+            // the requested size.
+            let floor = if cfg!(target_os = "linux") {
+                if device_name == "default" { 512 } else { 256 }
+            } else { 32 };
+            let buf = want_buf.max(floor).clamp((*min).max(32), (*max).max(*min));
+            BufferSize::Fixed(buf)
+        }
+        cpal::SupportedBufferSize::Unknown => BufferSize::Default,
+    };
+    let mut cfg = range.with_sample_rate(cpal::SampleRate(sr)).config();
+    cfg.buffer_size = buffer;
+    Ok((cfg, format))
+}
+
+fn build_typed<T>(
+    device: &cpal::Device,
+    config: &StreamConfig,
+    mut engine: dsp_engine::MasterEngine,
+    mut ring_rx: rtrb::Consumer<EngineRequest>,
     mut tel_tx: rtrb::Producer<TelemetryFrame>,
     recorder: Arc<MasterRecorder>,
-    _fwd_reply: &mpsc::Sender<Result<StartInfo, String>>,
-) -> Result<(cpal::Stream, StartInfo), String> {
-    let device = pick_device(&settings.device).ok_or("no audio output device")?;
-    let device_name = device.name().unwrap_or_else(|_| "default".into());
-    let supported = device.default_output_config().map_err(|e| e.to_string())?;
-    let channels = supported.channels();
-    let format = supported.sample_format();
-    if format != SampleFormat::F32 {
-        return Err(format!("unsupported output format {format:?} (need f32)"));
-    }
-    let config = StreamConfig {
-        channels,
-        sample_rate: cpal::SampleRate(settings.sample_rate.max(22050)),
-        buffer_size: BufferSize::Fixed(settings.buffer_size.max(32)),
-    };
+) -> Result<cpal::Stream, String>
+where
+    T: cpal::SizedSample + cpal::FromSample<f32> + Copy + Default,
+{
+    let channels = config.channels as usize;
     let sample_rate = config.sample_rate.0 as f32;
-    let channels = channels as usize;
-
-    let (ring_tx, mut ring_rx) = rtrb::RingBuffer::<EngineRequest>::new(8192);
-    let (fwd_tx, fwd_rx) = mpsc::channel::<EngineRequest>();
-    std::thread::Builder::new()
-        .name("engine-forwarder".into())
-        .spawn(move || {
-            let mut ring_tx = ring_tx;
-            while let Ok(req) = fwd_rx.recv() {
-                if ring_tx.push(req).is_err() {
-                    break;
-                }
-            }
-        })
-        .map_err(|e| e.to_string())?;
-
-    let rec_cb = recorder.clone();
-    let mut engine = dsp_engine::MasterEngine::new(sample_rate);
     let mut scratch: Vec<f32> = vec![0.0; 65536];
-    let stream = device
+    let mut err_count: u32 = 0;
+    device
         .build_output_stream(
-            &config,
-            move |data: &mut [f32], _info| {
+            config,
+            move |data: &mut [T], _info| {
                 let t0 = Instant::now();
                 while let Ok(req) = ring_rx.pop() {
                     match req {
@@ -292,48 +321,78 @@ fn build_stream(
                     }
                 }
                 let frames = data.len() / channels.max(1);
-                if channels == 2 {
-                    engine.process_block(data);
-                } else if scratch.len() >= frames * 2 {
-                    engine.process_block(&mut scratch[..frames * 2]);
-                    for i in 0..frames {
-                        for ch in 0..channels {
-                            data[i * channels + ch] = scratch[i * 2 + ch.min(1)];
-                        }
-                    }
-                } else {
-                    data.fill(0.0);
+                if scratch.len() < frames * 2 {
+                    data.fill(T::default());
+                    return;
                 }
+                engine.process_block(&mut scratch[..frames * 2]);
                 let el = t0.elapsed().as_secs_f32();
                 let block_dur = frames as f32 / sample_rate.max(1.0);
                 engine.set_cpu_load(if block_dur > 0.0 { el / block_dur } else { 0.0 });
                 let _ = tel_tx.push(engine.telemetry());
-                if rec_cb.active.load(Ordering::Relaxed) {
-                    if let Ok(mut b) = rec_cb.buf.try_lock() {
-                        if channels == 2 {
-                            b.extend_from_slice(data);
-                        } else {
-                            for i in 0..frames {
-                                b.push(data[i * channels]);
-                                b.push(data[i * channels + channels.min(1)]);
-                            }
-                        }
+                if recorder.active.load(Ordering::Relaxed) {
+                    if let Ok(mut b) = recorder.buf.try_lock() {
+                        b.extend_from_slice(&scratch[..frames * 2]);
+                    }
+                }
+                for i in 0..frames {
+                    for ch in 0..channels {
+                        data[i * channels + ch] = T::from_sample(scratch[i * 2 + ch.min(1)]);
                     }
                 }
             },
-            |e| eprintln!("[audio] stream error: {e}"),
+            move |e| {
+                err_count += 1;
+                if err_count <= 3 {
+                    eprintln!("[audio] stream error: {e}");
+                }
+            },
             None,
         )
+        .map_err(|e| e.to_string())
+}
+
+fn build_stream(
+    settings: AudioSettings,
+    tel_tx: rtrb::Producer<TelemetryFrame>,
+    recorder: Arc<MasterRecorder>,
+    _fwd_reply: &mpsc::Sender<Result<StartInfo, String>>,
+) -> Result<(cpal::Stream, StartInfo), String> {
+    let device = pick_device(&settings.device).ok_or("no audio output device")?;
+    let device_name = device.name().unwrap_or_else(|_| "default".into());
+    let (config, format) = negotiate(&device, settings.sample_rate, settings.buffer_size, &device_name)?;
+    let sample_rate = config.sample_rate.0 as f32;
+
+    let (ring_tx, ring_rx) = rtrb::RingBuffer::<EngineRequest>::new(8192);
+    let (fwd_tx, fwd_rx) = mpsc::channel::<EngineRequest>();
+    std::thread::Builder::new()
+        .name("engine-forwarder".into())
+        .spawn(move || {
+            let mut ring_tx = ring_tx;
+            while let Ok(req) = fwd_rx.recv() {
+                if ring_tx.push(req).is_err() {
+                    break;
+                }
+            }
+        })
         .map_err(|e| e.to_string())?;
+
+    let engine = dsp_engine::MasterEngine::new(sample_rate);
+    let stream = match format {
+        SampleFormat::F32 => build_typed::<f32>(&device, &config, engine, ring_rx, tel_tx, recorder),
+        SampleFormat::F64 => build_typed::<f64>(&device, &config, engine, ring_rx, tel_tx, recorder),
+        SampleFormat::I16 => build_typed::<i16>(&device, &config, engine, ring_rx, tel_tx, recorder),
+        SampleFormat::I32 => build_typed::<i32>(&device, &config, engine, ring_rx, tel_tx, recorder),
+        SampleFormat::I64 => build_typed::<i64>(&device, &config, engine, ring_rx, tel_tx, recorder),
+        SampleFormat::U8 => build_typed::<u8>(&device, &config, engine, ring_rx, tel_tx, recorder),
+        SampleFormat::U16 => build_typed::<u16>(&device, &config, engine, ring_rx, tel_tx, recorder),
+        SampleFormat::U32 => build_typed::<u32>(&device, &config, engine, ring_rx, tel_tx, recorder),
+        SampleFormat::U64 => build_typed::<u64>(&device, &config, engine, ring_rx, tel_tx, recorder),
+        SampleFormat::I8 => build_typed::<i8>(&device, &config, engine, ring_rx, tel_tx, recorder),
+        _ => return Err(format!("unsupported output format {format:?}")),
+    }?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok((
-        stream,
-        StartInfo {
-            fwd_tx,
-            sample_rate,
-            device_name,
-        },
-    ))
+    Ok((stream, StartInfo { fwd_tx, sample_rate, device_name }))
 }
 
 pub fn list_output_devices() -> Vec<String> {
@@ -353,6 +412,13 @@ fn pick_device(want: &Option<String>) -> Option<cpal::Device> {
             if let Some(d) = it.find(|d| d.name().map(|n| &n == w).unwrap_or(false)) {
                 return Some(d);
             }
+        }
+    }
+    // Prefer ALSA "default" (PipeWire/PulseAudio plugin) over a raw hw
+    // device: hw devices are exclusive and busy-poll under cpal.
+    if let Ok(mut it) = host.output_devices() {
+        if let Some(d) = it.find(|d| d.name().map(|n| n == "default").unwrap_or(false)) {
+            return Some(d);
         }
     }
     host.default_output_device()

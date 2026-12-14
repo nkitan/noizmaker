@@ -20,15 +20,17 @@ export function PianoKeys() {
     </div>
     <div className="relative flex h-[68px] flex-1 select-none">
       {keys.filter(n => !BLACK.has(n % 12)).map(n => <button key={n} aria-label={noteName(n)}
-        className={`relative z-0 flex-1 rounded-b border border-zinc-700 ${active.includes(n) ? "bg-amber-500" : "bg-zinc-100 hover:bg-amber-100"} text-zinc-800`}
+        className="hw-key-w relative z-0 flex-1 rounded-b border border-zinc-800 text-zinc-800"
+        style={active.includes(n) ? { background: "linear-gradient(180deg,#fbbf24,#d97706 80%,#92400e)" } : undefined}
         onPointerDown={e => { e.preventDefault(); down(n); }} onPointerUp={() => up(n)} onPointerLeave={() => up(n)} onContextMenu={e => e.preventDefault()}>
         <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 font-mono text-[8px]">{n % 12 === 0 ? noteName(n) : ""}</span>
       </button>)}
       {keys.filter(n => BLACK.has(n % 12)).map(n => {
         const whitesBefore = keys.slice(0, keys.indexOf(n)).filter(x => !BLACK.has(x % 12)).length;
         const left = (whitesBefore / 15) * 100;
-        return <button key={n} aria-label={noteName(n)} style={{ left: `calc(${left}% - 11px)` }}
-          className={`absolute top-0 z-10 h-[42px] w-[22px] rounded-b border border-zinc-900 ${active.includes(n) ? "bg-amber-400" : "bg-zinc-900 hover:bg-zinc-800"}`}
+        return <button key={n} aria-label={noteName(n)}
+          className="hw-key-b absolute top-0 z-10 h-[42px] w-[22px] rounded-b border border-black"
+          style={{ left: `calc(${left}% - 11px)`, ...(active.includes(n) ? { background: "linear-gradient(180deg,#f59e0b,#92400e 75%,#451a03)" } : {}) }}
           onPointerDown={e => { e.preventDefault(); down(n); }} onPointerUp={() => up(n)} onPointerLeave={() => up(n)} onContextMenu={e => e.preventDefault()} />;
       })}
     </div>

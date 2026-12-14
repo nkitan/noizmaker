@@ -17,14 +17,24 @@ export function RotaryKnob({ label, value, min, max, def, step, unit = "", size 
       onKeyDown={e => { const st = step ?? (max - min) / 50; if (e.key === "ArrowUp" || e.key === "ArrowRight") { e.preventDefault(); onChange(clamp(value + st, min, max)); } if (e.key === "ArrowDown" || e.key === "ArrowLeft") { e.preventDefault(); onChange(clamp(value - st, min, max)); } if (e.key === "Home" && def !== undefined) onChange(def); }}
       onWheel={e => { const st = (step ?? (max - min) / 100) * (e.deltaY < 0 ? 1 : -1); onChange(clamp(value + st, min, max)); }}>
       <svg width={size} height={size} className="absolute inset-0">
-        <path d={arc(-135, 135, size / 2 - 3)} fill="none" stroke="#27272a" strokeWidth="3" strokeLinecap="round" />
-        <path d={arc(-135, angle, size / 2 - 3)} fill="none" stroke="#ff9f1a" strokeWidth="3" strokeLinecap="round" />
+        <path d={arc(-135, 135, size / 2 - 2)} fill="none" stroke="#101012" strokeWidth="4" strokeLinecap="round" />
+        <path d={arc(-135, angle, size / 2 - 2)} fill="none" stroke="#ff9f1a" strokeWidth="2.5" strokeLinecap="round" style={{ filter: "drop-shadow(0 0 3px rgba(255,159,26,.8))" }} />
+        {Array.from({ length: 11 }, (_, i) => {
+          const a = (-135 + i * 27) * Math.PI / 180;
+          const r1 = size / 2 - 5.5, r2 = size / 2 - (i % 5 === 0 ? 1.5 : 3.5);
+          const cx = size / 2, cy = size / 2;
+          return <line key={i} x1={cx + Math.sin(a) * r1} y1={cy - Math.cos(a) * r1} x2={cx + Math.sin(a) * r2} y2={cy - Math.cos(a) * r2} stroke={i % 5 === 0 ? "#8b8f9a" : "#4a4d55"} strokeWidth="1.4" />;
+        })}
       </svg>
-      <div className="absolute rounded-full border border-zinc-600 shadow-pad" style={{ inset: 7, background: "radial-gradient(circle at 35% 30%, #52525b, #27272a 60%, #18181b)" }}>
-        <div className="absolute left-1/2 top-[3px] h-[38%] w-[3px] -translate-x-1/2 rounded bg-amber-400" style={{ transform: `translateX(-50%) rotate(${angle}deg)`, transformOrigin: "50% 130%" }} />
+      <div className="hw-knob-body absolute rounded-full" style={{ inset: 6 }}>
+        <div className="hw-knob-cap absolute rounded-full" style={{ inset: "24%" }}>
+          <div className="absolute inset-0" style={{ transform: `rotate(${angle}deg)` }}>
+            <div className="absolute left-1/2 top-[6%] h-[42%] w-[3px] -translate-x-1/2 rounded-full bg-amber-400 shadow-[0_0_5px_rgba(255,159,26,.9)]" />
+          </div>
+        </div>
       </div>
     </div>
-    <div className="text-[9px] uppercase tracking-wide text-zinc-500 leading-none text-center">{label}</div>
-    <div className="font-mono text-[10px] text-amber-200/90 leading-none">{shown}</div>
+    <div className="text-[9px] uppercase tracking-[0.08em] leading-none text-center text-zinc-400" style={{ textShadow: "0 1px 0 rgba(0,0,0,.9)" }}>{label}</div>
+    <div className="hw-readout px-1.5 py-px font-mono text-[10px] leading-tight">{shown}</div>
   </div>;
 }
