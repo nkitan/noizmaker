@@ -7,20 +7,20 @@ transport bar, FL-style channel rack / step sequencer, MPC pad grid, Serum-style
 ## Run
 
 ```bash
-npm install
-npm run dev        # browser preview on http://127.0.0.1:1420 (demo engine)
-npm run build      # tsc + vite build → dist/
+pnpm install
+pnpm run dev        # browser preview on http://127.0.0.1:1420 (demo engine)
+pnpm run build      # tsc + vite build → dist/
 ```
 
 Desktop (Rust backend in `src-tauri/` + `crates/`, owned separately):
 
 ```bash
-npm run tauri dev  # if the Tauri CLI is wired in src-tauri; otherwise: cargo tauri dev
+pnpm run build && cargo build -p noizmaker   # plain cargo build (Tauri CLI optional: cargo tauri dev)
 ```
 
 ## Demo mode vs desktop mode
 
-- **Browser (`npm run dev`)**: no Tauri runtime detected → `src/lib/tauriBridge.ts` routes every
+- **Browser (`pnpm run dev`)**: no Tauri runtime detected → `src/lib/tauriBridge.ts` routes every
   command to `src/lib/demoEngine.ts`, a self-contained WebAudio engine (2-osc poly synth with
   filter/drive/delay/reverb/chorus, synthesized + loaded-sample pads, lookahead step sequencer,
   MediaRecorder looper/resampler on a stream tap, ~30 fps telemetry). Project save downloads a
@@ -70,7 +70,7 @@ System deps (Arch): `sudo pacman -S webkit2gtk-4.1 gtk3 libappindicator-gtk3 als
 
 ```bash
 cargo test -p protocol -p dsp-engine -p midi-mk4   # 19 tests, no display/audio needed
-npm install && npm run build
+pnpm install && pnpm run build
 cargo build -p noizmaker && ./target/debug/noizmaker   # or: cargo tauri dev
 ```
 
