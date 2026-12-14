@@ -74,6 +74,14 @@ impl Sampler {
         self.pads[pad].buffer.len() / 2
     }
 
+    pub fn active_mask(&self) -> u16 {
+        let mut m = 0u16;
+        for (i, p) in self.pads.iter().enumerate() {
+            if p.active { m |= 1 << i; }
+        }
+        m
+    }
+
     fn region(&self, pad: usize) -> (f32, f32) {
         let len = self.frames(pad) as f32;
         if len < 1.0 {

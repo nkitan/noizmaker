@@ -259,6 +259,41 @@ pub enum LoopState {
     Muted,
 }
 
+/// serde has no impl for [f32; 45] (arrays >32); (de)serialize as a sequence.
+mod arr45 {
+    use serde::de::{self, SeqAccess, Visitor};
+    use serde::ser::SerializeSeq;
+    use serde::{Deserializer, Serializer};
+    use std::fmt;
+
+    pub fn serialize<S: Serializer>(v: &[f32; 45], s: S) -> Result<S::Ok, S::Error> {
+        let mut seq = s.serialize_seq(Some(45))?;
+        for x in v {
+            seq.serialize_element(x)?;
+        }
+        seq.end()
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[f32; 45], D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = [f32; 45];
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("array of 45 f32")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<[f32; 45], A::Error> {
+                let mut out = [0f32; 45];
+                for (i, slot) in out.iter_mut().enumerate() {
+                    *slot = seq
+                        .next_element()?
+                        .ok_or_else(|| de::Error::invalid_length(i, &self))?;
+                }
+                Ok(out)
+            }
+        }
+        d.deserialize_seq(V)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelemetryFrame {
     pub playing: bool,
@@ -279,6 +314,19 @@ pub struct TelemetryFrame {
     pub resampling_pad: i32,
     pub selected_pad: usize,
     pub pad_loaded: [bool; 16],
+    /// Current target param values in `ParamId::all()` order (hardware/UI mirror).
+    #[serde(with = "arr45")]
+    pub params: [f32; 45],
+    /// Active synth notes (zero-padded, `active_notes_len` valid).
+    pub active_notes: [u8; 16],
+    pub active_notes_len: u8,
+    /// Sampler pads with a sounding voice, bit i = pad i.
+    pub pad_active_mask: u16,
+    /// Sequencer state for the selected pattern/channel (UI mirror).
+    pub seq_selected_channel: u8,
+    pub seq_active_pattern: u8,
+    /// 64 step-active bits for (active_pattern, selected_channel), byte-packed.
+    pub seq_steps: [u8; 8],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
