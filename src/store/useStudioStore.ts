@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { initBridge, sendCommand, getHardwareStatus, isTauri, demoEngine, type AudioSettings, type HardwareStatus, type Telemetry } from "../lib/tauriBridge";
+import { initBridge, sendCommand, getHardwareStatus, isTauri, demoEngine, normalizeProject, type AudioSettings, type HardwareStatus, type Telemetry } from "../lib/tauriBridge";
 import { fakePeaks } from "../lib/demoEngine";
 import { clamp } from "../lib/utils";
 
@@ -93,7 +93,7 @@ type State = {
   toggleSeq: (on?: boolean) => void; setSeqLength: (n: number) => void; selectPattern: (p: number) => void; selectChannel: (c: number) => void;
   setChannelSource: (c: number, src: string) => void; setStep: (c: number, s: number, patch: Partial<Step>) => void; clearPattern: () => void;
   setHardware: (h: HardwareStatus) => void; setAudioSettings: (s: Partial<AudioSettings>) => Promise<void>; refreshAudioSettings: () => Promise<void>;
-  setOctave: (o: number) => void; setSettingsOpen: (o: boolean) => void; saveProject: (path?: string) => Promise<void>; openProjectDemo: () => void; panic: () => void;
+  setOctave: (o: number) => void; setSettingsOpen: (o: boolean) => void; saveProject: (path?: string) => Promise<void>; openProjectDemo: () => void; openProject: (path?: string) => Promise<void>; panic: () => void;
   tapTempo: () => void;
 };
 let tapTimes: number[] = []; let bridgeInited = false;
@@ -158,6 +158,37 @@ export const useStudio = create<State>((set, get) => {
       if (!isTauri()) { try { localStorage.setItem("noizmaker-demo-project", JSON.stringify(data)); } catch { /* noop */ } const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }); const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = p.split(/[\\/]/).pop() || "project.json"; a.click(); }
       await sendCommand({ type: "saveProject", path: p }); set({ saveMsg: `Saved ${new Date().toLocaleTimeString()}` }); window.setTimeout(() => set({ saveMsg: "" }), 2500); },
     openProjectDemo: () => { try { const raw = localStorage.getItem("noizmaker-demo-project"); if (raw) { const d = JSON.parse(raw) as { bpm?: number; params?: Record<string, number>; patterns?: Channel[][]; seqLength?: number }; set(s => ({ bpm: d.bpm ?? s.bpm, params: d.params ?? s.params, patterns: d.patterns ?? s.patterns, seqLength: d.seqLength ?? s.seqLength })); set({ saveMsg: "Opened demo project" }); } } catch { /* noop */ } },
+    openProject: async path => {
+      if (!isTauri()) { get().openProjectDemo(); return; }
+      const p = path ?? window.prompt("Project folder (.llproj) or project.json path:", "project.llproj");
+      if (!p) return;
+      const raw = await sendCommand({ type: "openProject", path: p });
+      const n = normalizeProject(raw);
+      if (!n) { set({ saveMsg: "Open failed — check path / backend log" }); return; }
+      const known: Record<string, number> = {};
+      for (const [k, v] of Object.entries(n.params as Record<string, number>)) {
+        const d = PARAM_DEFS.find(x => x.id === k);
+        if (d) known[k] = clamp(v, d.min, d.max);
+      }
+      const sampleNames = n.sampleNames as string[];
+      set(s => ({
+        bpm: (n.bpm as number) ?? s.bpm,
+        swing: (n.swing as number) ?? s.swing,
+        masterGain: (n.masterGain as number) ?? s.masterGain,
+        seqEnabled: (n.seqEnabled as boolean) ?? s.seqEnabled,
+        seqLength: (n.seqLength as number) ?? s.seqLength,
+        activePattern: clamp((n.activePattern as number) ?? s.activePattern, 0, 7),
+        patterns: (n.patterns as Channel[][]) ?? s.patterns,
+        params: { ...s.params, ...known, tempo: (n.bpm as number) ?? s.params.tempo },
+        pads: s.pads.map((pad, i) => {
+          const nm = sampleNames[i];
+          return nm ? { ...pad, loaded: true, name: nm.replace(/\.[^.]+$/, "") } : { ...pad, loaded: false };
+        }),
+        projectName: (n.name as string) ? `${n.name as string} — Launchloop Studio` : s.projectName,
+        saveMsg: `Opened ${p}`,
+      }));
+      window.setTimeout(() => set({ saveMsg: "" }), 2500);
+    },
     panic: () => { void sendCommand({ type: "panic" }); set({ activeNotes: [] }); },
     tapTempo: () => { const now = performance.now(); tapTimes = [...tapTimes.filter(t => now - t < 2000), now]; if (tapTimes.length >= 2) { const diffs = tapTimes.slice(1).map((t, i) => t - tapTimes[i]); const avg = diffs.reduce((a, b) => a + b, 0) / diffs.length; get().setBpm(Math.round(60000 / avg)); } },
   };
