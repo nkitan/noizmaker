@@ -117,10 +117,14 @@ noizmaker/
 
 ```bash
 pnpm install
-pnpm run typecheck   # frontend type check
-pnpm run build       # frontend production build (Vite)
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+pnpm run typecheck       # frontend type check
+pnpm run build           # frontend production build (Vite) -> dist/
+cargo test --workspace   # requires dist/ first: src-tauri embeds it via
+                         # generate_context! (frontendDist in tauri.conf.json);
+                         # without it the build fails in the Tauri macro.
+                         # Rust-only alternative (no dist needed):
+                         # cargo test -p protocol -p dsp-engine -p midi-mk4
+cargo clippy --workspace --all-targets -- -D warnings   # same dist/ prerequisite
 ```
 
 ## License

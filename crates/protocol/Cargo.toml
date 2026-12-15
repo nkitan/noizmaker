@@ -5,4 +5,7 @@ edition.workspace = true
 
 [dependencies]
 serde.workspace = true
+
+# Only used by the #[cfg(test)] round-trip test in src/lib.rs.
+[dev-dependencies]
 serde_json.workspace = true
