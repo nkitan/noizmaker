@@ -654,7 +654,9 @@ impl MasterEngine {
             let p = self.cur;
             let synth_mono = self.synth.tick(&p, self.sr);
             let slevel = p[pidx(ParamId::SynthLevel)].clamp(0.0, 1.5);
-            let spang = (p[pidx(ParamId::SynthPan)].clamp(-1.0, 1.0) + 1.0) * 0.5 * std::f32::consts::FRAC_PI_2;
+            let spang = (p[pidx(ParamId::SynthPan)].clamp(-1.0, 1.0) + 1.0)
+                * 0.5
+                * std::f32::consts::FRAC_PI_2;
             let syn_l = synth_mono * slevel * spang.cos();
             let syn_r = synth_mono * slevel * spang.sin();
 

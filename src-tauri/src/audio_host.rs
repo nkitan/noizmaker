@@ -247,9 +247,18 @@ fn negotiate(
 ) -> Result<(StreamConfig, SampleFormat), String> {
     let want_sr = want_sr.max(22050);
     let mut best: Option<(i64, cpal::SupportedStreamConfigRange)> = None;
-    for r in device.supported_output_configs().map_err(|e| e.to_string())? {
+    for r in device
+        .supported_output_configs()
+        .map_err(|e| e.to_string())?
+    {
         let (mn, mx) = (r.min_sample_rate().0, r.max_sample_rate().0);
-        let rate_diff = if want_sr < mn { (mn - want_sr) as i64 } else if want_sr > mx { (want_sr - mx) as i64 } else { 0 };
+        let rate_diff = if want_sr < mn {
+            (mn - want_sr) as i64
+        } else if want_sr > mx {
+            (want_sr - mx) as i64
+        } else {
+            0
+        };
         let fmt_pen: i64 = match r.sample_format() {
             SampleFormat::F32 => 0,
             SampleFormat::F64 => 1,
@@ -280,8 +289,14 @@ fn negotiate(
             // fixed buffers; enforce a sane floor there. ASIO/other hosts keep
             // the requested size.
             let floor = if cfg!(target_os = "linux") {
-                if device_name == "default" { 1024 } else { 512 }
-            } else { 32 };
+                if device_name == "default" {
+                    1024
+                } else {
+                    512
+                }
+            } else {
+                32
+            };
             let buf = want_buf.max(floor).clamp((*min).max(32), (*max).max(*min));
             BufferSize::Fixed(buf)
         }
@@ -367,7 +382,12 @@ fn build_stream(
 ) -> Result<(cpal::Stream, StartInfo), String> {
     let device = pick_device(&settings.device).ok_or("no audio output device")?;
     let device_name = device.name().unwrap_or_else(|_| "default".into());
-    let (config, format) = negotiate(&device, settings.sample_rate, settings.buffer_size, &device_name)?;
+    let (config, format) = negotiate(
+        &device,
+        settings.sample_rate,
+        settings.buffer_size,
+        &device_name,
+    )?;
     let sample_rate = config.sample_rate.0 as f32;
 
     let (ring_tx, ring_rx) = rtrb::RingBuffer::<EngineRequest>::new(8192);
@@ -386,21 +406,48 @@ fn build_stream(
 
     let engine = dsp_engine::MasterEngine::new(sample_rate);
     let stream = match format {
-        SampleFormat::F32 => build_typed::<f32>(&device, &config, engine, ring_rx, tel_tx, recorder),
-        SampleFormat::F64 => build_typed::<f64>(&device, &config, engine, ring_rx, tel_tx, recorder),
-        SampleFormat::I16 => build_typed::<i16>(&device, &config, engine, ring_rx, tel_tx, recorder),
-        SampleFormat::I32 => build_typed::<i32>(&device, &config, engine, ring_rx, tel_tx, recorder),
-        SampleFormat::I64 => build_typed::<i64>(&device, &config, engine, ring_rx, tel_tx, recorder),
+        SampleFormat::F32 => {
+            build_typed::<f32>(&device, &config, engine, ring_rx, tel_tx, recorder)
+        }
+        SampleFormat::F64 => {
+            build_typed::<f64>(&device, &config, engine, ring_rx, tel_tx, recorder)
+        }
+        SampleFormat::I16 => {
+            build_typed::<i16>(&device, &config, engine, ring_rx, tel_tx, recorder)
+        }
+        SampleFormat::I32 => {
+            build_typed::<i32>(&device, &config, engine, ring_rx, tel_tx, recorder)
+        }
+        SampleFormat::I64 => {
+            build_typed::<i64>(&device, &config, engine, ring_rx, tel_tx, recorder)
+        }
         SampleFormat::U8 => build_typed::<u8>(&device, &config, engine, ring_rx, tel_tx, recorder),
-        SampleFormat::U16 => build_typed::<u16>(&device, &config, engine, ring_rx, tel_tx, recorder),
-        SampleFormat::U32 => build_typed::<u32>(&device, &config, engine, ring_rx, tel_tx, recorder),
-        SampleFormat::U64 => build_typed::<u64>(&device, &config, engine, ring_rx, tel_tx, recorder),
+        SampleFormat::U16 => {
+            build_typed::<u16>(&device, &config, engine, ring_rx, tel_tx, recorder)
+        }
+        SampleFormat::U32 => {
+            build_typed::<u32>(&device, &config, engine, ring_rx, tel_tx, recorder)
+        }
+        SampleFormat::U64 => {
+            build_typed::<u64>(&device, &config, engine, ring_rx, tel_tx, recorder)
+        }
         SampleFormat::I8 => build_typed::<i8>(&device, &config, engine, ring_rx, tel_tx, recorder),
         _ => return Err(format!("unsupported output format {format:?}")),
     }?;
     stream.play().map_err(|e| e.to_string())?;
-    let buffer_size = match config.buffer_size { BufferSize::Fixed(n) => n, BufferSize::Default => 0 };
-    Ok((stream, StartInfo { fwd_tx, sample_rate, device_name, buffer_size }))
+    let buffer_size = match config.buffer_size {
+        BufferSize::Fixed(n) => n,
+        BufferSize::Default => 0,
+    };
+    Ok((
+        stream,
+        StartInfo {
+            fwd_tx,
+            sample_rate,
+            device_name,
+            buffer_size,
+        },
+    ))
 }
 
 pub fn list_output_devices() -> Vec<String> {
