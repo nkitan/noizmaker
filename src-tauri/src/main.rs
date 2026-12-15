@@ -27,7 +27,9 @@ fn main() {
         midi_mode: std::sync::Mutex::new("sequencer".into()),
         sample_names: std::sync::Mutex::new({
             let mut n = vec![String::new(); 16];
-            for (i, name) in builtin_pads::PAD_NAMES.iter().enumerate() { n[i] = name.to_string(); }
+            for (i, name) in builtin_pads::PAD_NAMES.iter().enumerate() {
+                n[i] = name.to_string();
+            }
             n
         }),
         settings: std::sync::Mutex::new(audio_host::AudioSettings::default()),

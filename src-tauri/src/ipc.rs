@@ -391,12 +391,10 @@ pub fn sync_hardware_sequencer(
         if let Some(d) = g.as_mut() {
             d.set_selected_channel(channel);
             d.set_pattern_state(pattern);
-            if let Some(en) = seq_enabled { d.set_seq_enabled(en); }
-            if let Some(steps) = proj
-                .patterns
-                .get(pattern)
-                .and_then(|p| p.get(channel))
-            {
+            if let Some(en) = seq_enabled {
+                d.set_seq_enabled(en);
+            }
+            if let Some(steps) = proj.patterns.get(pattern).and_then(|p| p.get(channel)) {
                 for (i, st) in steps.iter().take(64).enumerate() {
                     d.sync_step_mirror(i, st.active);
                 }

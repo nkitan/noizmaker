@@ -77,7 +77,9 @@ impl Sampler {
     pub fn active_mask(&self) -> u16 {
         let mut m = 0u16;
         for (i, p) in self.pads.iter().enumerate() {
-            if p.active { m |= 1 << i; }
+            if p.active {
+                m |= 1 << i;
+            }
         }
         m
     }
