@@ -202,8 +202,8 @@ fn sync_hardware_leds(state: &ipc::AppState, f: &protocol::TelemetryFrame) {
                 // Playhead sweep across the 16 pads; white at the current step.
                 if f.current_step >= 0 {
                     let cur = (f.current_step % 16) as usize;
-                    for i in 0..16 {
-                        leds[i] = if i == cur {
+                    for (i, led) in leds.iter_mut().enumerate() {
+                        *led = if i == cur {
                             midi_mk4::PadLed::solid(midi_mk4::color_index(240, 240, 240))
                         } else if i % 4 == 0 {
                             midi_mk4::PadLed::solid(midi_mk4::color_index(60, 60, 90))
