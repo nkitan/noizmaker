@@ -186,7 +186,7 @@ importers:
   .:
     dependencies:
       '@tauri-apps/api':
-        specifier: ^2.0.0
+        specifier: ^2.13.0
         version: 2.13.0
       lucide-react:
         specifier: ^0.469.0
@@ -201,38 +201,38 @@ importers:
         specifier: ^0.187.0
         version: 0.187.0
       zustand:
-        specifier: ^5.0.2
+        specifier: ^5.1.0
         version: 5.1.0(@types/react@18.3.32)(react@18.3.1)
     devDependencies:
       '@types/node':
         specifier: ^22.20.8
         version: 22.20.8
       '@types/react':
-        specifier: ^18.3.12
+        specifier: ^18.3.32
         version: 18.3.32
       '@types/react-dom':
-        specifier: ^18.3.1
+        specifier: ^18.3.7
         version: 18.3.7(@types/react@18.3.32)
       '@types/three':
         specifier: ^0.187.0
         version: 0.187.0
       '@vitejs/plugin-react':
-        specifier: ^4.3.4
+        specifier: ^4.7.0
         version: 4.7.0(vite@5.4.21(@types/node@22.20.8))
       autoprefixer:
-        specifier: ^10.4.20
+        specifier: ^10.7.1
         version: 10.7.1(postcss@8.5.35)
       postcss:
-        specifier: ^8.4.49
+        specifier: ^8.5.35
         version: 8.5.35
       tailwindcss:
-        specifier: ^3.4.17
+        specifier: ^3.4.19
         version: 3.4.19
       typescript:
-        specifier: ^5.7.2
+        specifier: ^5.9.3
         version: 5.9.3
       vite:
-        specifier: ^5.4.11
+        specifier: ^5.4.21
         version: 5.4.21(@types/node@22.20.8)
 
 packages:
