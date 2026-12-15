@@ -13,13 +13,12 @@ pub const ENTER_DAW: [u8; 3] = [0x9F, 0x0C, 0x7F];
 pub const EXIT_DAW: [u8; 3] = [0x9F, 0x0C, 0x00];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub enum PadMode {
+    #[default]
     Looper,
     Sampler,
     Sequencer,
-}
-impl Default for PadMode {
-    fn default() -> Self { Self::Looper }
 }
 impl PadMode {
     fn from_u8(v: u8) -> Self {
@@ -150,19 +149,26 @@ pub const CC_TOUCH_EVENTS: u8 = 0x47;
 pub const PAD_LAYOUT_DAW: u8 = 2;
 pub const PAD_LAYOUT_DAW_DRUM: u8 = 15;
 
-/// Pure button translation. `value` 0 = release (ignored). `pattern`/
-/// `channel` are the driver's last-known UI selection for +/- navigation.
+/// Driver UI state consulted by `translate_transport` for toggles and
+/// +/- navigation (`pattern`/`channel` are the last-known selections).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransportState {
+    pub selected_pad: usize,
+    pub playing: bool,
+    pub seq_enabled: bool,
+    pub pattern: usize,
+    pub channel: usize,
+}
+
+/// Pure button translation. `value` 0 = release (ignored).
 pub fn translate_transport(
     cc: u8,
     value: u8,
     shift: bool,
     mode: PadMode,
-    selected_pad: usize,
-    playing: bool,
-    seq_enabled: bool,
-    pattern: usize,
-    channel: usize,
+    state: TransportState,
 ) -> Option<AudioCommand> {
+    let TransportState { selected_pad, playing, seq_enabled, pattern, channel } = state;
     if value == 0 {
         return None;
     }
@@ -220,11 +226,8 @@ pub fn oled_messages(lines: &[&str]) -> Vec<Vec<u8>> {
     txt.extend_from_slice(&[0x06, 0x20]);
     for (i, line) in lines.iter().take(2).enumerate() {
         txt.push(i as u8);
-        let mut n = 0usize;
-        for b in line.bytes() {
-            if n >= 32 { break; }
+        for b in line.bytes().take(32) {
             txt.push(if b.is_ascii() { b } else { b'?' });
-            n += 1;
         }
     }
     txt.push(0xF7);
@@ -251,7 +254,7 @@ pub fn clock_messages_per_bar() -> u32 { 24 }
 
 // --- Sequencer step mirror (selected channel, 64 steps). Driver cannot know engine state, so it toggles mirror. ---
 thread_local! {
-    static STEP_MIRROR: RefCell<[bool; 64]> = RefCell::new([false; 64]);
+    static STEP_MIRROR: RefCell<[bool; 64]> = const { RefCell::new([false; 64]) };
 }
 pub fn sync_step_mirror(step: usize, active: bool) {
     STEP_MIRROR.with(|m| { let mut m = m.borrow_mut(); if step < 64 { m[step] = active; } });
@@ -480,7 +483,7 @@ fn handle_daw(tx: &std::sync::mpsc::Sender<AudioCommand>, shared: &Shared, msg: 
             // DAW-layout pads: notes 0x60..0x77. DAW-Drum-layout pads: ch10
             // notes 36..51. Anything else on this port is a redirected key.
             let pad = pad_index_from_note(msg[1]);
-            let is_pad = matches!(pad, Some(_))
+            let is_pad = pad.is_some()
                 && ((0x60..=0x77).contains(&msg[1]) || ch == 9);
             if is_pad {
                 if vel > 0 && in_handshake_notes(shared) { return; }
@@ -537,11 +540,13 @@ fn handle_daw(tx: &std::sync::mpsc::Sender<AudioCommand>, shared: &Shared, msg: 
                 value,
                 shift,
                 mode,
-                shared.selected_channel.load(Ordering::Relaxed),
-                shared.playing.load(Ordering::Relaxed),
-                shared.seq_enabled.load(Ordering::Relaxed),
-                shared.pattern.load(Ordering::Relaxed),
-                shared.selected_channel.load(Ordering::Relaxed),
+                TransportState {
+                    selected_pad: shared.selected_channel.load(Ordering::Relaxed),
+                    playing: shared.playing.load(Ordering::Relaxed),
+                    seq_enabled: shared.seq_enabled.load(Ordering::Relaxed),
+                    pattern: shared.pattern.load(Ordering::Relaxed),
+                    channel: shared.selected_channel.load(Ordering::Relaxed),
+                },
             ) } else { None };
             if let Some(cmd) = transport_cmd {
                 match &cmd {
@@ -788,7 +793,13 @@ mod tests {
         assert_eq!(pad_index_from_note(44), Some(0));
         // Spec CCs (ch1): Play 115, Stop 116, Record 117, Loop 118.
         let tr = |cc, val, shift, mode, pad, playing, seq, pat, chn| {
-            translate_transport(cc, val, shift, mode, pad, playing, seq, pat, chn)
+            translate_transport(
+                cc,
+                val,
+                shift,
+                mode,
+                TransportState { selected_pad: pad, playing, seq_enabled: seq, pattern: pat, channel: chn },
+            )
         };
         // Play toggles (Mini has no Stop button): stopped->play, playing->stop.
         assert!(matches!(tr(115, 127, false, PadMode::Sampler, 0, false, true, 0, 0), Some(AudioCommand::SetPlaying { playing: true })));

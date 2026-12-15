@@ -568,10 +568,8 @@ impl MasterEngine {
             }
             AudioCommand::SequencerClearPattern { pattern } => {
                 if *pattern < 8 {
-                    for ch in 0..16 {
-                        for st in 0..64 {
-                            self.seq.patterns[*pattern][ch][st] = StepData::default();
-                        }
+                    for row in self.seq.patterns[*pattern].iter_mut() {
+                        row.fill(StepData::default());
                     }
                 }
             }
@@ -724,8 +722,8 @@ impl MasterEngine {
             };
         }
         let mut pad_loaded = [false; 16];
-        for i in 0..16 {
-            pad_loaded[i] = self.sampler.frames(i) > 0;
+        for (i, loaded) in pad_loaded.iter_mut().enumerate() {
+            *loaded = self.sampler.frames(i) > 0;
         }
         let (active_notes, active_notes_len) = self.synth.active_notes();
         let seq_p = self.seq.active_pattern.min(7);
@@ -818,18 +816,9 @@ impl MasterEngine {
             });
         }
         // patterns/channels/steps copied directly to preserve micro_shift (no command carries it)
-        for pat in 0..8 {
-            for ch in 0..16 {
-                for st in 0..64 {
-                    if let Some(row) = p
-                        .patterns
-                        .get(pat)
-                        .and_then(|r| r.get(ch))
-                        .and_then(|s| s.get(st))
-                    {
-                        self.seq.patterns[pat][ch][st] = *row;
-                    }
-                }
+        for (dst_pat, src_pat) in self.seq.patterns.iter_mut().zip(p.patterns.iter()) {
+            for (dst_ch, src_ch) in dst_pat.iter_mut().zip(src_pat.iter()) {
+                dst_ch.copy_from_slice(src_ch);
             }
         }
         self.handle_command(&AudioCommand::SequencerSelectPattern {
