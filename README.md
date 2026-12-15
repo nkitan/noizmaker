@@ -90,3 +90,17 @@ Remaining known limits:
   Rust engine snapshot, but the filepath prompt is a plain `window.prompt`.
 - Launchkey OLED SysEx body and palette indices are best-known values
   (see `crates/midi-mk4`); verify against hardware.
+
+## Development
+
+```bash
+pnpm install
+pnpm run typecheck   # frontend type check
+pnpm run build       # frontend production build (Vite)
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
