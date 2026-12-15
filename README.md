@@ -69,7 +69,7 @@ pnpm run build && cargo build -p noizmaker   # plain cargo build (Tauri CLI opti
 System deps (Arch): `sudo pacman -S webkit2gtk-4.1 gtk3 libappindicator-gtk3 alsa-lib` (Debian equivalents per Tauri docs). Then:
 
 ```bash
-cargo test -p protocol -p dsp-engine -p midi-mk4   # 19 tests, no display/audio needed
+cargo test -p protocol -p dsp-engine -p midi-mk4   # 21 tests, no display/audio needed
 pnpm install && pnpm run build
 cargo build -p noizmaker && ./target/debug/noizmaker   # or: cargo tauri dev
 ```
@@ -90,6 +90,28 @@ Remaining known limits:
   Rust engine snapshot, but the filepath prompt is a plain `window.prompt`.
 - Launchkey OLED SysEx body and palette indices are best-known values
   (see `crates/midi-mk4`); verify against hardware.
+
+## Project Structure
+
+```text
+noizmaker/
+├── src/                       # React + TypeScript frontend (Vite)
+│   ├── App.tsx, main.tsx
+│   ├── lib/
+│   │   ├── tauriBridge.ts     # Typed Command union; Tauri IPC or demo-engine routing
+│   │   ├── demoEngine.ts      # Browser WebAudio engine (demo mode)
+│   │   └── synthWindow.ts
+│   ├── store/useStudioStore.ts# Zustand store (params, pads, looper, patterns, telemetry)
+│   └── components/            # layout/, synth/, sampler/, looper/, sequencer/, ui/ (shadcn-style)
+├── src-tauri/                 # Tauri v2 desktop shell (package `noizmaker`, audio host thread)
+├── crates/
+│   ├── protocol/              # Shared command/param wire types (mirrored by tauriBridge.ts)
+│   ├── dsp-engine/            # Synth/FX/sequencer/looper/sampler DSP (synth.rs, fx.rs, ...)
+│   └── midi-mk4/              # Launchkey MK4 MIDI/LED/OLED integration
+├── index.html, vite.config.ts, tailwind.config.js, tsconfig.json
+├── Cargo.toml                 # Rust workspace (protocol, dsp-engine, midi-mk4, src-tauri)
+└── package.json               # Frontend scripts: dev / build / preview / typecheck
+```
 
 ## Development
 
