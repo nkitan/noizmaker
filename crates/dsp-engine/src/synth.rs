@@ -46,7 +46,7 @@ impl Synth {
         let mut out = [0u8; 16];
         let mut n = 0u8;
         for v in self.voices.iter() {
-            if v.active && v.stage != 0 && (n as usize) < 16 {
+            if v.active && v.stage != 0 && v.stage != 4 && (n as usize) < 16 {
                 out[n as usize] = v.note;
                 n += 1;
             }
@@ -133,6 +133,7 @@ impl Synth {
     }
 
     pub fn note_on(&mut self, note: u8, velocity: u8, p: &[f32; 45], sr: f32) {
+        let sr = sr.max(1.0);
         // MasterTune is in semitones (-12..+12).
         let midi = note as f32 + p[7].clamp(-12.0, 12.0);
         let tgt = (440.0 * (2.0f32).powf((midi - 69.0) / 12.0)).clamp(10.0, sr * 0.45);
@@ -158,28 +159,33 @@ impl Synth {
         let i = best_rel.or(idx).unwrap_or(0);
         self.age_counter = self.age_counter.wrapping_add(1).max(1);
         let glide = p[8].clamp(0.0, 1.0);
-        let old_freq = self.voices[i].freq;
+        let slot = &self.voices[i];
+        let was_active = slot.active && slot.stage != 0;
+        let was_held = was_active && slot.stage != 4;
+        let old_freq = slot.freq;
         let v = &mut self.voices[i];
         v.active = true;
         v.note = note;
-        v.vel = (velocity as f32 / 127.0).max(0.0);
+        v.vel = (velocity as f32 / 127.0).clamp(0.0, 1.0);
         v.age = self.age_counter;
         v.stage = 1;
         v.amp = 0.0;
         v.modenv = 0.0;
         v.freq_tgt = tgt;
-        if glide < 0.02 || !v.active || v.ph1 == 0.0 {
+        if glide < 0.02 || !was_held {
             v.freq = tgt;
         } else {
             v.freq = old_freq.max(1.0);
         }
-        // fresh phase only if slot was silent (avoids click on retrigger of held voice handled by env reset)
-        v.ph1 = 0.0;
-        v.ph2 = 0.0;
-        v.subph = 0.0;
-        v.svf_low = 0.0;
-        v.svf_band = 0.0;
-        let _ = sr;
+        // Fresh phase/filter only when the slot was silent; retriggering a
+        // held voice keeps its phase to avoid a click (the envelope resets).
+        if !was_active {
+            v.ph1 = 0.0;
+            v.ph2 = 0.0;
+            v.subph = 0.0;
+            v.svf_low = 0.0;
+            v.svf_band = 0.0;
+        }
     }
 
     pub fn note_off(&mut self, note: u8) {
@@ -192,7 +198,7 @@ impl Synth {
 
     pub fn all_off(&mut self) {
         for v in self.voices.iter_mut() {
-            if v.active {
+            if v.active && v.stage != 0 && v.stage != 4 {
                 v.stage = 4;
             }
         }
@@ -209,6 +215,7 @@ impl Synth {
 
     /// Render one sample. `p` = smoothed params. Returns stereo before pan.
     pub fn tick(&mut self, p: &[f32; 45], sr: f32) -> f32 {
+        let sr = sr.max(1.0);
         // LFO rates are Hz (0.05..20).
         let r1 = p[22].clamp(0.05, 20.0);
         let r2 = p[24].clamp(0.05, 20.0);
@@ -332,5 +339,82 @@ impl Synth {
         }
         self.active_count = count;
         sum * 0.5
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params() -> [f32; 45] {
+        let mut p = [0.0f32; 45];
+        p[1] = 0.8;
+        p[10] = 0.3;
+        p[13] = 0.01;
+        p[14] = 0.2;
+        p[15] = 0.7;
+        p[16] = 0.1;
+        p[1] = 0.8;
+        p
+    }
+
+    #[test]
+    fn active_notes_track_held_keys_only() {
+        let mut s = Synth::new();
+        let p = params();
+        s.note_on(60, 100, &p, 44100.0);
+        s.note_on(67, 100, &p, 44100.0);
+        let (notes, n) = s.active_notes();
+        assert_eq!(n, 2);
+        assert_eq!(&notes[..2], &[60, 67]);
+        s.note_off(60);
+        let (notes, n) = s.active_notes();
+        assert_eq!(n, 1);
+        assert_eq!(notes[0], 67);
+        s.all_off();
+        assert_eq!(s.active_notes().1, 0);
+    }
+
+    #[test]
+    fn retrigger_glides_from_old_frequency_and_keeps_phase() {
+        let mut s = Synth::new();
+        let mut p = params();
+        p[8] = 1.0;
+        // Fill all 16 slots so the next note steals the oldest held voice (slot 0).
+        for i in 0..16 {
+            s.note_on(36 + i, 100, &p, 44100.0);
+        }
+        let first_freq = s.voices[0].freq;
+        for _ in 0..128 {
+            s.tick(&p, 44100.0);
+        }
+        let phase = s.voices[0].ph1;
+        assert!(phase > 0.0);
+        s.note_on(72, 100, &p, 44100.0);
+        let v = s.voices[0];
+        assert_eq!(v.note, 72);
+        assert!(v.freq_tgt > first_freq * 1.9);
+        assert!((v.freq - first_freq).abs() < 1e-3, "glide starts from old freq");
+        assert!((v.ph1 - phase).abs() < 1e-6, "retrigger keeps phase");
+    }
+
+    #[test]
+    fn free_slot_snaps_to_target_even_with_glide() {
+        let mut s = Synth::new();
+        let mut p = params();
+        p[8] = 1.0;
+        s.note_on(60, 100, &p, 44100.0);
+        let v = s.voices[0];
+        assert!((v.freq - v.freq_tgt).abs() < 1e-3);
+        assert_eq!(v.ph1, 0.0);
+    }
+
+    #[test]
+    fn inactive_notes_do_not_change_on_all_off() {
+        let mut s = Synth::new();
+        s.voices[3].active = false;
+        s.voices[3].stage = 3;
+        s.all_off();
+        assert_eq!(s.voices[3].stage, 3);
     }
 }
