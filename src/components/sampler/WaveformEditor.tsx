@@ -12,7 +12,15 @@ export function WaveformEditor() {
   const params = useStudio(s => s.params); const setParam = useStudio(s => s.setParam);
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
   const peaks = peaksAll[selectedPad] ?? [];
-  React.useEffect(() => { void getPadPeaks(selectedPad).then(p => { if (p?.length) useStudio.setState(s => { const pp = [...s.padPeaks]; pp[selectedPad] = p; return { padPeaks: pp }; }); }).catch(() => undefined); }, [selectedPad]);
+  React.useEffect(() => {
+    void getPadPeaks(selectedPad).then(p => {
+      useStudio.setState(s => {
+        const pp = [...s.padPeaks];
+        pp[selectedPad] = Array.isArray(p) ? p : [];
+        return { padPeaks: pp };
+      });
+    }).catch(() => undefined);
+  }, [selectedPad]);
   React.useEffect(() => {
     const cv = canvasRef.current; if (!cv) return; const ctx = cv.getContext("2d"); if (!ctx) return;
     const w = cv.width, h = cv.height; ctx.clearRect(0, 0, w, h);

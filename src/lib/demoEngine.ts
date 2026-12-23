@@ -18,10 +18,25 @@ const WAVES: OscillatorType[] = ["sine", "sawtooth", "square", "triangle"];
 const PAD_NAMES = ["Kick", "Snare", "Hat", "Clap", "Perc 1", "Perc 2", "Tom", "Shaker", "FX 1", "FX 2", "Bass", "Lead", "Chord", "Noise", "Pluck", "Fill"];
 
 function peaksFromBuffer(buf: AudioBuffer, n = 160): number[][] {
-  const ch = buf.getChannelData(0); const per = Math.max(1, Math.floor(ch.length / n)); const out: number[][] = [];
-  for (let i = 0; i < n; i++) { let mn = 0, mx = 0; const off = i * per;
-    for (let j = 0; j < per; j += Math.max(1, Math.floor(per / 64))) { const v = ch[off + j] || 0; if (v < mn) mn = v; if (v > mx) mx = v; }
-    out.push([mn, mx]); }
+  const buckets = Math.max(1, Math.floor(n));
+  const channels = Array.from({ length: Math.max(1, buf.numberOfChannels) }, (_, c) => buf.getChannelData(c));
+  const frames = channels[0]?.length ?? 0;
+  if (frames === 0) return [];
+  const out: number[][] = [];
+  for (let i = 0; i < buckets; i++) {
+    const start = Math.floor(i * frames / buckets);
+    const end = Math.max(start + 1, Math.floor((i + 1) * frames / buckets));
+    let mn = 0, mx = 0;
+    for (const ch of channels) {
+      for (let j = start; j < end && j < frames; j++) {
+        const v = ch[j];
+        if (!Number.isFinite(v)) continue;
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+      }
+    }
+    out.push([mn, mx]);
+  }
   return out;
 }
 export function fakePeaks(seed = 1): number[][] {
@@ -29,8 +44,9 @@ export function fakePeaks(seed = 1): number[][] {
 }
 
 class LooperTrack {
-  state = "empty"; phase = 0; recorder: MediaRecorder | null = null; chunks: Blob[] = [];
+  state = "empty"; phase = 0; recorder: MediaRecorder | null = null; chunks: Blob[] = []; mutedFrom = "playing";
   audio: HTMLAudioElement | null = null; url = ""; prevUrl = ""; startAt = 0; timer: number | undefined;
+  gen = 0; stopping = false;
   constructor(public idx: number) {}
 }
 
@@ -44,15 +60,17 @@ export class DemoEngine {
   voices = new Map<string, Voice>();
   padBuf: Array<AudioBuffer | null> = Array(16).fill(null);
   padSrc = new Map<number, AudioBufferSourceNode>();
-  padNames = [...PAD_NAMES]; padLoaded = Array(16).fill(false);
+  padNames = [...PAD_NAMES]; padLoaded = Array.from({ length: 16 }, (_, i) => i < 4);
   onTelemetry: ((t: Telemetry) => void) | null = null;
   onPadPeaks: ((pad: number, peaks: number[][], name: string) => void) | null = null;
   getSeq: (() => SeqLike | null) | null = null;
   playing = false; bpm = 120; swing = 0;
   schedTimer: number | undefined; teleTimer: number | undefined;
-  nextStepTime = 0; nextStep = 0; barCount = 0;
+  nextStepTime = 0; nextStep = 0; barCount = 0; playGen = 0;
   loopers: LooperTrack[] = Array.from({ length: 8 }, (_, i) => new LooperTrack(i));
   resamplingPad = -1; selectedPad = 0; startedAt = 0;
+  resample: { pad: number; recorder: MediaRecorder; chunks: Blob[]; timer?: number; unlimited: boolean } | null = null;
+  masterRecorder: MediaRecorder | null = null; masterChunks: Blob[] = [];
   audioSettings = { deviceId: "default", deviceName: "System Default", sampleRate: 48000, bufferSize: 256, inputDevice: "default" };
 
   ensure() {
@@ -91,20 +109,32 @@ export class DemoEngine {
   }
   cutoffHz() { const v = clamp(this.params.filter_cutoff ?? .7, 0, 1); return 60 * Math.pow(2, v * 8.2); }
   applyParam(p: string, v: number) {
-    this.params[p] = v; if (!this.ctx) return; const t = this.ctx.currentTime;
+    if (!Number.isFinite(v)) return;
+    if (p === "tempo" && v <= 0) return;
+    const val = p === "swing" ? clamp(v, 0, 1)
+      : p === "master_gain" ? clamp(v, 0, 1)
+      : p === "delay_time_beats" ? clamp(v, 0, 8)
+      : p === "delay_mix" || p === "reverb_mix" || p === "chorus_mix" ? clamp(v, 0, 1)
+      : p === "delay_feedback" ? clamp(v, 0, .95)
+      : p === "filter_drive" ? clamp(v, 0, 1)
+      : p === "reverb_size" ? clamp(v, 0, 1)
+      : v;
+    this.params[p] = val; if (!this.ctx) return; const t = this.ctx.currentTime;
     if (p === "filter_cutoff" || p === "filter_resonance") {
       this.filter.frequency.setTargetAtTime(this.cutoffHz(), t, .02);
       this.filter.Q.setTargetAtTime(clamp((this.params.filter_resonance ?? .3) * 14, .5, 18), t, .02);
-    } else if (p === "filter_drive") { this.drive.curve = this.driveCurve(v); }
-    else if (p === "delay_mix") this.delayMix.gain.setTargetAtTime(v * .7, t, .03);
-    else if (p === "delay_feedback") this.delayFb.gain.setTargetAtTime(v * .85, t, .03);
-    else if (p === "delay_time_beats") this.delay.delayTime.setTargetAtTime(Math.max(.02, v * 60 / (this.bpm || 120)), t, .03);
-    else if (p === "reverb_mix") this.reverbMix.gain.setTargetAtTime(v * .6, t, .03);
-    else if (p === "reverb_size" && this.reverb) this.reverb.buffer = this.impulse(.4 + v * 3, 2);
-    else if (p === "chorus_mix") this.chorusMix.gain.setTargetAtTime(v * .55, t, .03);
-    else if (p === "master_gain") this.master.gain.setTargetAtTime(v, t, .02);
-    else if (p === "tempo") { this.bpm = v; if (this.delay) this.delay.delayTime.setTargetAtTime(Math.max(.02, (this.params.delay_time_beats ?? .75) * 60 / v), t, .03); }
-    else if (p === "swing") this.swing = v;
+    } else if (p === "filter_drive") { this.drive.curve = this.driveCurve(val); }
+    else if (p === "delay_mix") this.delayMix.gain.setTargetAtTime(val * .7, t, .03);
+    else if (p === "delay_feedback") this.delayFb.gain.setTargetAtTime(val * .85, t, .03);
+    else if (p === "delay_time_beats") this.delay.delayTime.setTargetAtTime(Math.max(.02, val * 60 / (this.bpm > 0 ? this.bpm : 120)), t, .03);
+    else if (p === "reverb_mix") this.reverbMix.gain.setTargetAtTime(val * .6, t, .03);
+    else if (p === "reverb_size" && this.reverb) this.reverb.buffer = this.impulse(.4 + val * 3, 2);
+    else if (p === "chorus_mix") this.chorusMix.gain.setTargetAtTime(val * .55, t, .03);
+    else if (p === "master_gain") this.master.gain.setTargetAtTime(val, t, .02);
+    else if (p === "tempo") {
+      this.bpm = clamp(val, 20, 300);
+      if (this.delay) this.delay.delayTime.setTargetAtTime(Math.max(.02, (this.params.delay_time_beats ?? .75) * 60 / this.bpm), t, .03);
+    } else if (p === "swing") this.swing = val;
   }
   driveCurve(v: number) { const c = new Float32Array(256); const k = 1 + v * 24; for (let i = 0; i < 256; i++) { const x = i / 128 - 1; c[i] = Math.tanh(k * x) / Math.tanh(k || 1); } return c; }
   applyAllParams() { for (const [k, v] of Object.entries(this.params)) this.applyParam(k, v); }
@@ -115,6 +145,9 @@ export class DemoEngine {
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1; return b;
   }
   noteOn(note: number, vel = 100) {
+    if (!Number.isFinite(note)) return;
+    note = clamp(Math.round(note), 0, 127);
+    vel = clamp(Number.isFinite(vel) ? vel : 100, 0, 127);
     const ctx = this.ensure(); const key = `${note}`; this.noteOff(note, true);
     const t = ctx.currentTime; const freq = midiFreq(note) * Math.pow(2, (this.params.master_tune ?? 0) / 12);
     const g = ctx.createGain(); const pan = ctx.createStereoPanner(); pan.pan.value = this.params.synth_pan ?? 0;
@@ -141,27 +174,36 @@ export class DemoEngine {
     this.voices.set(key, { nodes, gain: g, key, osc: oscs });
   }
   noteOff(note: number, instant = false) {
+    if (!Number.isFinite(note)) return;
+    note = clamp(Math.round(note), 0, 127);
     const v = this.voices.get(`${note}`); if (!v || !this.ctx) return; const t = this.ctx.currentTime; const rel = instant ? .005 : Math.max(.02, this.params.amp_release ?? .3);
     try { v.gain.gain.cancelScheduledValues(t); v.gain.gain.setTargetAtTime(0, t, rel / 4); } catch { /* noop */ }
-    const oscs = v.osc || []; window.setTimeout(() => { oscs.forEach(o => { try { o.stop(); } catch { /* noop */ } }); }, rel * 1000 + 120);
+    const oscs = v.osc || [];
+    const stopDelay = instant ? 10 : rel * 1000 + 120;
+    window.setTimeout(() => { oscs.forEach(o => { try { o.stop(); } catch { /* noop */ } }); }, stopDelay);
     this.voices.delete(`${note}`);
   }
-  allNotesOff() { [...this.voices.keys()].forEach(k => this.noteOff(Number(k))); }
+  allNotesOff(instant = false) {
+    [...this.voices.keys()].forEach(k => this.noteOff(Number(k), instant));
+    if (this.resample?.unlimited) this.finishResample(true);
+  }
 
   triggerPad(pad: number, vel = 100) {
+    if (!Number.isInteger(pad) || pad < 0 || pad >= 16) return;
     const ctx = this.ensure(); const t = ctx.currentTime;
+    const velocity = clamp(Number.isFinite(vel) ? vel : 100, 0, 127);
     this.releasePad(pad, true);
     if (this.padBuf[pad]) {
       const src = ctx.createBufferSource(); src.buffer = this.padBuf[pad];
       const pitch = this.params.sample_pitch ?? 0; src.playbackRate.value = Math.pow(2, pitch / 12);
       const g = ctx.createGain(); const pan = ctx.createStereoPanner();
-      g.gain.value = clamp((this.params.sample_gain ?? .9) * vel / 127, 0, 1.2); pan.pan.value = this.params.sample_pan ?? 0;
+      g.gain.value = clamp((this.params.sample_gain ?? .9) * velocity / 127, 0, 1.2); pan.pan.value = this.params.sample_pan ?? 0;
       src.connect(g); g.connect(pan); pan.connect(this.master); src.start(t, clamp(this.params.sample_start ?? 0, 0, .9) * this.padBuf[pad].duration);
       const mode = Math.round(this.params.sample_mode ?? 0); if (mode === 2) src.loop = true;
-      this.padSrc.set(pad, src); src.onended = () => this.padSrc.delete(pad); return;
+      this.padSrc.set(pad, src); src.onended = () => { if (this.padSrc.get(pad) === src) this.padSrc.delete(pad); }; return;
     }
     // synthesized fallback per pad class
-    const g = ctx.createGain(); g.connect(this.master); const v = vel / 127;
+    const g = ctx.createGain(); g.connect(this.master); const v = velocity / 127;
     if (pad === 0) { // kick
       const o = ctx.createOscillator(); o.type = "sine"; o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(42, t + .12);
       g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(.001, t + .28); o.connect(g); o.start(t); o.stop(t + .3);
@@ -181,45 +223,90 @@ export class DemoEngine {
     }
   }
   releasePad(pad: number, instant = false) {
+    if (!Number.isInteger(pad) || pad < 0 || pad >= 16) return;
     const s = this.padSrc.get(pad); if (s) { try { instant ? s.stop() : s.stop(this.ctx!.currentTime + .05); } catch { /* noop */ } this.padSrc.delete(pad); }
   }
   async decodeFile(file: File) {
     const ctx = this.ensure(); const ab = await file.arrayBuffer(); const buf = await ctx.decodeAudioData(ab.slice(0)); return buf;
   }
   setPadBuffer(pad: number, buf: AudioBuffer, name: string) {
-    this.padBuf[pad] = buf; this.padNames[pad] = name.replace(/\.[^.]+$/, ""); this.padLoaded[pad] = true;
+    if (!Number.isInteger(pad) || pad < 0 || pad >= 16) return;
+    this.padBuf[pad] = buf; this.padNames[pad] = name.replace(/\.[^.]+$/, "") || PAD_NAMES[pad]; this.padLoaded[pad] = true;
     this.onPadPeaks?.(pad, peaksFromBuffer(buf), this.padNames[pad]);
+  }
+  clearPad(pad: number) {
+    if (!Number.isInteger(pad) || pad < 0 || pad >= 16) return;
+    this.releasePad(pad, true);
+    this.padBuf[pad] = null;
+    this.padNames[pad] = PAD_NAMES[pad];
+    this.padLoaded[pad] = false;
+    if (this.resample?.pad === pad) this.finishResample(false);
+  }
+  markPadLoaded(pad: number, name: string) {
+    if (!Number.isInteger(pad) || pad < 0 || pad >= 16) return;
+    this.padLoaded[pad] = true;
+    this.padNames[pad] = name.replace(/\.[^.]+$/, "") || PAD_NAMES[pad];
   }
 
   setPlaying(p: boolean) {
-    this.ensure(); this.playing = p;
-    if (p) { this.nextStep = 0; this.nextStepTime = this.ctx!.currentTime + .06; this.startedAt = performance.now();
-      window.clearInterval(this.schedTimer); this.schedTimer = window.setInterval(() => this.schedule(), 25);
-      window.clearInterval(this.teleTimer); this.teleTimer = window.setInterval(() => this.emitTelemetry(), 33); this.emitTelemetry();
-    } else { window.clearInterval(this.schedTimer); window.clearInterval(this.teleTimer); this.allNotesOff(); this.emitTelemetry(); }
+    this.ensure();
+    this.playing = p;
+    this.playGen++;
+    window.clearInterval(this.schedTimer); this.schedTimer = undefined;
+    if (p) {
+      this.nextStep = 0; this.nextStepTime = this.ctx!.currentTime + .06; this.startedAt = performance.now();
+      this.schedTimer = window.setInterval(() => this.schedule(), 25);
+      this.startTelemetry();
+      this.emitTelemetry();
+    } else {
+      this.allNotesOff();
+      this.emitTelemetry();
+    }
   }
   schedule() {
-    if (!this.ctx) return; const seq = this.getSeq?.();
-    const bpm = this.bpm || 120; const spb = 60 / bpm / 4; // 16th
+    if (!this.ctx) return;
+    const bpm = this.bpm > 0 ? this.bpm : 120; const spb = 60 / bpm / 4; // 16th
     while (this.nextStepTime < this.ctx.currentTime + .14) {
       const step = this.nextStep % 64; const swingT = (step % 2 === 1) ? this.nextStepTime + this.swing * spb * .8 : this.nextStepTime;
       const delayMs = Math.max(0, (swingT - this.ctx.currentTime) * 1000);
-      if (this.playing && seq?.enabled) {
-        const s = seq.channels; const len = clamp(seq.length || 16, 1, 64);
-        const inLen = step < len;
-        window.setTimeout(() => { if (!this.playing) return;
-          s.forEach((ch, ci) => { const st = ch.steps[step]; if (!st?.active || !inLen) return;
-            if ((st.probability ?? 1) < 1 && Math.random() > (st.probability ?? 1)) return;
-            if (ch.source === "synth") { this.noteOn(st.note || 60, st.velocity || 100); window.setTimeout(() => this.noteOff(st.note || 60), spb * 700); }
-            else { const m = /^pad:(\d+)$/.exec(ch.source); this.triggerPad(m ? Number(m[1]) : ci, st.velocity || 100); } });
-          this.emitTelemetry(step);
+      const gen = this.playGen;
+      if (this.playing) {
+        window.setTimeout(() => {
+          if (!this.playing || gen !== this.playGen) return;
+          const seq = this.getSeq?.();
+          const len = clamp(seq?.length || 16, 1, 64);
+          if (seq?.enabled && step < len) {
+            seq.channels.forEach((ch, ci) => {
+              const st = ch.steps[step]; if (!st?.active) return;
+              const prob = typeof st.probability === "number" ? st.probability : 1;
+              if (prob < 1 && (prob <= 0 || Math.random() > prob)) return;
+              if (ch.source === "synth") {
+                const note = clamp(Math.round(st.note || 60), 0, 127);
+                const vel = clamp(Math.round(st.velocity || 100), 0, 127);
+                this.noteOn(note, vel);
+                window.setTimeout(() => { if (gen === this.playGen) this.noteOff(note); }, spb * 700);
+              } else {
+                const m = /^pad:(\d+)$/.exec(ch.source);
+                this.triggerPad(m ? Number(m[1]) : ci, st.velocity || 100);
+              }
+            });
+            this.emitTelemetry(step);
+          } else {
+            this.emitTelemetry(step < len ? step : -1);
+          }
         }, delayMs);
-      } else if (this.playing) { window.setTimeout(() => this.emitTelemetry(step), delayMs); }
+      }
       if (step === 63) this.barCount++;
       this.nextStep++; this.nextStepTime += spb;
     }
   }
-  curStep16() { if (!this.playing) return -1; const seq = this.getSeq?.(); const len = seq?.enabled ? clamp(seq.length || 16, 1, 64) : 64; return ((this.nextStep - 1) % 64 + 64) % 64 >= len && seq?.enabled ? -1 : ((this.nextStep - 1) % 64 + 64) % 64; }
+  curStep16() {
+    if (!this.playing || this.nextStep === 0) return -1;
+    const seq = this.getSeq?.();
+    const len = seq?.enabled ? clamp(seq.length || 16, 1, 64) : 64;
+    const step = ((this.nextStep - 1) % 64 + 64) % 64;
+    return seq?.enabled && step >= len ? -1 : step;
+  }
   emitTelemetry(forcedStep?: number) {
     if (!this.onTelemetry) return; const seq = this.getSeq?.();
     let rmsL = 0, rmsR = 0, peakL = 0, peakR = 0;
@@ -228,67 +315,311 @@ export class DemoEngine {
     const step16 = forcedStep ?? this.curStep16(); const len = seq ? clamp(seq.length || 16, 1, 64) : 16;
     const eff = step16 < 0 ? 0 : step16 % Math.max(1, len);
     // looper phases advance with transport
-    const barDurMs = 240000 / (this.bpm || 120);
-    this.loopers.forEach(l => { if (l.state === "playing" || l.state === "overdubbing" || l.state === "recording") l.phase = this.playing ? ((performance.now() - l.startAt) / barDurMs) % 1 : l.phase; });
+    const barDurMs = 240000 / (this.bpm > 0 ? this.bpm : 120);
+    this.loopers.forEach(l => {
+      const active = l.state === "playing" || l.state === "overdubbing" || l.state === "recording" || (l.state === "muted" && (l.mutedFrom === "recording" || l.mutedFrom === "overdubbing"));
+      if (active) l.phase = this.playing ? ((performance.now() - l.startAt) / barDurMs) % 1 : l.phase;
+    });
+    const activeNotes = [...this.voices.keys()].map(Number).filter(n => Number.isFinite(n));
+    let padActiveMask = 0;
+    this.padSrc.forEach((_, pad) => { if (pad >= 0 && pad < 16) padActiveMask |= (1 << pad); });
     this.onTelemetry({
       playing: this.playing, bpm: this.bpm, bar: this.barCount + 1, beat: Math.floor(Math.max(0, eff) / 4) % 4,
       step16: Math.max(0, step16), songStep: Math.max(0, step16), rmsL, rmsR, peakL, peakR,
       cpu: this.playing ? .12 + Math.min(.3, this.voices.size * .015) : .02, voices: this.voices.size + this.padSrc.size,
       looperStates: this.loopers.map(l => l.state), looperPhase: this.loopers.map(l => l.phase),
-      currentStep: seq?.enabled && this.playing ? step16 : -1, resamplingPad: this.resamplingPad, selectedPad: this.selectedPad, });
+      currentStep: seq?.enabled && this.playing && step16 >= 0 ? step16 : -1, resamplingPad: this.resamplingPad, selectedPad: this.selectedPad,
+      activeNotes, padActiveMask, padLoaded: [...this.padLoaded], });
   }
   startTelemetry() { if (!this.teleTimer) { this.ensure(); this.teleTimer = window.setInterval(() => this.emitTelemetry(), 33); } }
 
   // ---- looper demo (MediaRecorder on tap) ----
   looperAction(track: number, action: string) {
-    const ctx = this.ensure(); const l = this.loopers[track]; if (!l) return;
-    const barSec = 240 / (this.bpm || 120);
-    const stopRec = (cb?: () => void) => {
-      if (l.recorder && l.recorder.state !== "inactive") { l.recorder.onstop = () => { cb?.(); }; try { l.recorder.stop(); } catch { /* noop */ } } else cb?.();
+    this.ensure();
+    if (!Number.isInteger(track) || track < 0 || track >= 8) return;
+    const l = this.loopers[track];
+    const bpm = this.bpm > 0 ? this.bpm : 120;
+    const barSec = 240 / bpm;
+    const clearTimer = () => { if (l.timer !== undefined) { window.clearTimeout(l.timer); l.timer = undefined; } };
+    const cancelRecorder = () => {
+      const rec = l.recorder; l.recorder = null;
+      if (rec) {
+        rec.ondataavailable = null;
+        rec.onstop = null;
+        if (rec.state !== "inactive") { try { rec.stop(); } catch { /* noop */ } }
+      }
+      l.chunks = [];
     };
+    const startRecorder = () => {
+      const chunks: Blob[] = [];
+      l.chunks = chunks;
+      try {
+        const rec = new MediaRecorder(this.tap.stream);
+        rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+        rec.start(200);
+        return rec;
+      } catch {
+        return null;
+      }
+    };
+    const isRecording = () => l.state === "recording" || (l.state === "muted" && l.mutedFrom === "recording");
+    const isOverdubbing = () => l.state === "overdubbing" || (l.state === "muted" && l.mutedFrom === "overdubbing");
+
     if (action === "armRecord" || action === "record") {
-      l.state = "recording"; l.chunks = []; l.prevUrl = l.url;
-      try { l.recorder = new MediaRecorder(this.tap.stream); l.recorder.ondataavailable = e => { if (e.data.size) l.chunks.push(e.data); }; l.recorder.start(200); } catch { l.recorder = null; }
-      l.startAt = performance.now(); if (this.playing) { /* will finish at bar */ }
-      window.clearTimeout(l.timer); l.timer = window.setTimeout(() => this.finishLooperRecord(track), barSec * 1000);
+      clearTimer();
+      l.gen++;
+      l.stopping = false;
+      cancelRecorder();
+      l.audio?.pause();
+      if (l.url) URL.revokeObjectURL(l.url);
+      if (l.prevUrl) URL.revokeObjectURL(l.prevUrl);
+      l.url = ""; l.prevUrl = ""; l.audio = null; l.phase = 0; l.mutedFrom = "playing";
+      l.state = "recording";
+      l.startAt = performance.now();
+      const rec = startRecorder();
+      if (!rec) { l.state = "empty"; this.emitTelemetry(); return; }
+      l.recorder = rec;
+      l.timer = window.setTimeout(() => this.finishLooperRecord(track), barSec * 1000);
     } else if (action === "play") {
-      if (l.url && !l.audio) { l.audio = new Audio(l.url); l.audio.loop = true; }
-      l.audio?.play().catch(() => undefined); l.state = "playing"; l.startAt = performance.now() - l.phase * barSec * 1000;
+      if (isRecording()) { this.finishLooperRecord(track); return; }
+      if (isOverdubbing()) { this.finishLooperOverdub(track, true); return; }
+      if (!l.url) { l.state = "empty"; this.emitTelemetry(); return; }
+      if (!l.audio) { l.audio = new Audio(l.url); l.audio.loop = true; }
+      l.audio.muted = false;
+      void l.audio.play().catch(() => undefined);
+      l.state = "playing";
+      l.startAt = performance.now() - l.phase * barSec * 1000;
     } else if (action === "overdub") {
       if (!l.url) { this.looperAction(track, "armRecord"); return; }
-      l.state = "overdubbing"; l.audio?.play().catch(() => undefined); l.chunks = [];
-      try { l.recorder = new MediaRecorder(this.tap.stream); l.recorder.ondataavailable = e => { if (e.data.size) l.chunks.push(e.data); }; l.recorder.start(200); } catch { /* noop */ }
-      l.startAt = performance.now();
-      window.clearTimeout(l.timer); l.timer = window.setTimeout(() => { stopRec(() => { this.applyLooperBlob(l, true); l.state = "playing"; l.audio?.play().catch(() => undefined); }); }, barSec * 1000);
-    } else if (action === "mute" || action === "unmute") {
-      const muted = action === "mute"; if (l.audio) l.audio.muted = muted; l.state = muted ? "muted" : (l.url ? "playing" : "empty");
-    } else if (action === "stop") { l.audio?.pause(); if (l.state !== "empty") l.state = l.url ? "playing" : "empty"; l.audio?.pause(); l.phase = 0; }
-    else if (action === "clear") { window.clearTimeout(l.timer); l.audio?.pause(); l.audio = null; if (l.url) URL.revokeObjectURL(l.url); l.url = ""; l.prevUrl = ""; l.state = "empty"; l.phase = 0; }
-    else if (action === "undo") { if (l.prevUrl) { const old = l.url; l.url = l.prevUrl; l.prevUrl = old; if (l.audio) { l.audio.src = l.url; } l.state = l.url ? "playing" : "empty"; } }
-    else if (action === "export") { if (l.url) { const a = document.createElement("a"); a.href = l.url; a.download = `loop-${track + 1}.webm`; a.click(); } }
-    void ctx; this.emitTelemetry();
-  }
-  applyLooperBlob(l: LooperTrack, isOverdub = false) {
-    if (!l.chunks.length) return; const blob = new Blob(l.chunks, { type: l.chunks[0].type || "audio/webm" });
-    const url = URL.createObjectURL(blob); l.prevUrl = l.url; l.url = url;
-    if (!l.audio) { l.audio = new Audio(url); l.audio.loop = true; } else l.audio.src = url;
-    void isOverdub;
-  }
-  finishLooperRecord(track: number) {
-    const l = this.loopers[track]; if (!l || l.state !== "recording") return;
-    const done = () => { this.applyLooperBlob(l); l.state = "playing"; l.startAt = performance.now(); l.audio?.play().catch(() => undefined); this.emitTelemetry(); };
-    if (l.recorder && l.recorder.state !== "inactive") { l.recorder.onstop = done; try { l.recorder.stop(); } catch { done(); } } else done();
-  }
-  armResample(pad: number, bars: number) {
-    this.ensure(); this.resamplingPad = pad; const barSec = 240 / (this.bpm || 120); const dur = Math.max(1, bars || 1) * barSec;
-    const rec = (() => { try { return new MediaRecorder(this.tap.stream); } catch { return null; } })(); const chunks: Blob[] = [];
-    if (rec) { rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); }; rec.start(200); }
-    window.setTimeout(async () => { this.resamplingPad = -1; this.emitTelemetry();
-      if (rec && rec.state !== "inactive") { rec.onstop = async () => { try { const blob = new Blob(chunks, { type: chunks[0]?.type || "audio/webm" }); const f = new File([blob], `resample-${pad + 1}.webm`); const buf = await this.decodeFile(f); this.setPadBuffer(pad, buf, `Resample ${pad + 1}`); } catch { /* decode unsupported */ } }; try { rec.stop(); } catch { /* noop */ } }
-    }, dur * 1000);
+      if (isOverdubbing()) { this.finishLooperOverdub(track, true); return; }
+      if (isRecording()) { this.finishLooperRecord(track); return; }
+      clearTimer();
+      l.gen++;
+      l.stopping = false;
+      cancelRecorder();
+      if (!l.audio) { l.audio = new Audio(l.url); l.audio.loop = true; }
+      l.audio.muted = false;
+      void l.audio.play().catch(() => undefined);
+      l.state = "overdubbing"; l.mutedFrom = "playing";
+      l.startAt = performance.now() - l.phase * barSec * 1000;
+      const rec = startRecorder();
+      if (!rec) { l.state = l.url ? "playing" : "empty"; this.emitTelemetry(); return; }
+      l.recorder = rec;
+      l.timer = window.setTimeout(() => this.finishLooperOverdub(track, true), barSec * 1000);
+    } else if (action === "mute") {
+      if (l.state === "playing" || l.state === "overdubbing" || l.state === "recording") {
+        l.mutedFrom = l.state; l.state = "muted";
+        if (l.audio) l.audio.muted = true;
+      }
+    } else if (action === "unmute") {
+      if (l.state === "muted") {
+        l.state = l.mutedFrom;
+        if (l.state === "playing" || l.state === "overdubbing") {
+          if (l.audio) { l.audio.muted = false; void l.audio.play().catch(() => undefined); }
+        }
+      }
+    } else if (action === "stop") {
+      clearTimer();
+      if (isRecording()) {
+        if (l.stopping) return;
+        l.stopping = true;
+        const gen = ++l.gen;
+        const rec = l.recorder; l.recorder = null;
+        const done = () => {
+          if (gen !== l.gen) return;
+          l.stopping = false;
+          const ok = this.applyLooperBlob(l, false);
+          l.phase = 0; l.mutedFrom = "playing";
+          l.state = ok ? "muted" : "empty";
+          if (ok && l.audio) { l.audio.muted = true; l.audio.pause(); }
+          this.emitTelemetry();
+        };
+        if (rec && rec.state !== "inactive") { rec.onstop = done; try { rec.stop(); } catch { done(); } } else done();
+      } else if (isOverdubbing()) {
+        this.finishLooperOverdub(track, false); return;
+      } else {
+        l.audio?.pause();
+        l.phase = 0;
+        if (l.url) { l.state = "muted"; l.mutedFrom = "playing"; if (l.audio) l.audio.muted = true; }
+        else l.state = "empty";
+      }
+    } else if (action === "clear") {
+      clearTimer();
+      l.gen++;
+      l.stopping = false;
+      cancelRecorder();
+      l.audio?.pause(); l.audio = null;
+      if (l.url) URL.revokeObjectURL(l.url);
+      if (l.prevUrl) URL.revokeObjectURL(l.prevUrl);
+      l.url = ""; l.prevUrl = ""; l.state = "empty"; l.phase = 0; l.mutedFrom = "playing";
+    } else if (action === "undo") {
+      if (l.prevUrl) {
+        const oldUrl = l.url; const prev = l.prevUrl;
+        l.prevUrl = oldUrl; l.url = prev;
+        const wasMuted = l.state === "muted";
+        const wasActive = l.state === "playing" || l.state === "overdubbing";
+        if (!l.audio) { l.audio = new Audio(l.url); l.audio.loop = true; }
+        else { l.audio.pause(); l.audio.src = l.url; }
+        l.phase = 0; l.startAt = performance.now(); l.mutedFrom = "playing";
+        if (wasMuted) {
+          l.state = "muted"; l.audio.muted = true; l.audio.pause();
+        } else {
+          l.state = "playing"; l.audio.muted = false;
+          if (wasActive || l.state === "playing") void l.audio.play().catch(() => undefined);
+        }
+      }
+    } else if (action === "export") {
+      if (l.url) { const a = document.createElement("a"); a.href = l.url; a.download = `loop-${track + 1}.webm`; a.click(); }
+    }
     this.emitTelemetry();
   }
-  panic() { this.allNotesOff(); this.padSrc.forEach(s => { try { s.stop(); } catch { /* noop */ } }); this.padSrc.clear(); }
+  applyLooperBlob(l: LooperTrack, isOverdub = false): boolean {
+    if (!l.chunks.length) return false;
+    const blob = new Blob(l.chunks, { type: l.chunks[0].type || "audio/webm" });
+    const url = URL.createObjectURL(blob);
+    const oldUrl = l.url;
+    if (isOverdub) {
+      if (l.prevUrl) URL.revokeObjectURL(l.prevUrl);
+      l.prevUrl = oldUrl;
+    } else {
+      if (l.prevUrl) URL.revokeObjectURL(l.prevUrl);
+      if (oldUrl) URL.revokeObjectURL(oldUrl);
+      l.prevUrl = "";
+    }
+    l.url = url;
+    if (!l.audio) { l.audio = new Audio(url); l.audio.loop = true; }
+    else l.audio.src = url;
+    l.audio.muted = false;
+    return true;
+  }
+  finishLooperRecord(track: number) {
+    const l = this.loopers[track]; if (!l) return;
+    const wasMuted = l.state === "muted" && l.mutedFrom === "recording";
+    if (!(l.state === "recording" || wasMuted) || l.stopping) return;
+    l.stopping = true;
+    const gen = l.gen;
+    if (l.timer !== undefined) { window.clearTimeout(l.timer); l.timer = undefined; }
+    const rec = l.recorder; l.recorder = null;
+    const done = () => {
+      if (gen !== l.gen) return;
+      l.stopping = false;
+      const ok = this.applyLooperBlob(l, false);
+      l.phase = 0; l.startAt = performance.now(); l.mutedFrom = "playing";
+      if (!ok) l.state = "empty";
+      else if (wasMuted) { l.state = "muted"; if (l.audio) { l.audio.muted = true; l.audio.pause(); } }
+      else { l.state = "playing"; if (l.audio) { l.audio.muted = false; void l.audio.play().catch(() => undefined); } }
+      this.emitTelemetry();
+    };
+    if (rec && rec.state !== "inactive") { rec.onstop = done; try { rec.stop(); } catch { done(); } } else done();
+  }
+  finishLooperOverdub(track: number, playAfter: boolean) {
+    const l = this.loopers[track]; if (!l) return;
+    const wasMuted = l.state === "muted" && l.mutedFrom === "overdubbing";
+    if (!(l.state === "overdubbing" || wasMuted) || l.stopping) return;
+    l.stopping = true;
+    const gen = l.gen;
+    if (l.timer !== undefined) { window.clearTimeout(l.timer); l.timer = undefined; }
+    const rec = l.recorder; l.recorder = null;
+    const done = () => {
+      if (gen !== l.gen) return;
+      l.stopping = false;
+      const ok = this.applyLooperBlob(l, true);
+      l.phase = 0; l.startAt = performance.now(); l.mutedFrom = "playing";
+      if (!l.url) { l.state = "empty"; this.emitTelemetry(); return; }
+      if (!ok) {
+        l.state = wasMuted ? "muted" : (playAfter ? "playing" : "muted");
+        if (l.audio) {
+          l.audio.muted = l.state === "muted";
+          if (l.state === "playing") void l.audio.play().catch(() => undefined);
+        }
+      } else if (wasMuted || !playAfter) {
+        l.state = "muted";
+        if (l.audio) { l.audio.muted = true; l.audio.pause(); }
+      } else {
+        l.state = "playing";
+        if (l.audio) { l.audio.muted = false; l.audio.currentTime = 0; void l.audio.play().catch(() => undefined); }
+      }
+      this.emitTelemetry();
+    };
+    if (rec && rec.state !== "inactive") { rec.onstop = done; try { rec.stop(); } catch { done(); } } else done();
+  }
+  exportMaster(path: string): boolean {
+    this.ensure();
+    if (this.masterRecorder && this.masterRecorder.state !== "inactive") {
+      const rec = this.masterRecorder; const chunks = this.masterChunks;
+      const filename = (path.split(/[\\/]/).pop() || "master").replace(/\.[^.]+$/, "") + ".webm";
+      rec.onstop = () => {
+        this.masterRecorder = null; this.masterChunks = [];
+        if (!chunks.length) return;
+        const blob = new Blob(chunks, { type: chunks[0].type || "audio/webm" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a"); a.href = url; a.download = filename; a.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      };
+      try { rec.stop(); } catch { rec.onstop = null; this.masterRecorder = null; this.masterChunks = []; }
+      return false;
+    }
+    const chunks: Blob[] = [];
+    try {
+      const rec = new MediaRecorder(this.tap.stream);
+      rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+      rec.start(200);
+      this.masterRecorder = rec; this.masterChunks = chunks;
+      return true;
+    } catch {
+      this.masterRecorder = null; this.masterChunks = [];
+      return false;
+    }
+  }
+  finishResample(apply: boolean) {
+    const res = this.resample;
+    if (!res) return;
+    this.resample = null; this.resamplingPad = -1;
+    if (res.timer !== undefined) { window.clearTimeout(res.timer); res.timer = undefined; }
+    if (res.recorder.state !== "inactive") {
+      res.recorder.onstop = apply ? () => { void this.applyResample(res); } : null;
+      try { res.recorder.stop(); } catch { if (apply) void this.applyResample(res); }
+    } else if (apply) {
+      void this.applyResample(res);
+    }
+    this.emitTelemetry();
+  }
+  async applyResample(res: { pad: number; chunks: Blob[] }) {
+    if (!res.chunks.length) return;
+    try {
+      const blob = new Blob(res.chunks, { type: res.chunks[0].type || "audio/webm" });
+      const f = new File([blob], `resample-${res.pad + 1}.webm`);
+      const buf = await this.decodeFile(f);
+      this.setPadBuffer(res.pad, buf, `Resample ${res.pad + 1}`);
+    } catch { /* decode unsupported */ }
+    this.emitTelemetry();
+  }
+  armResample(pad: number, bars: number) {
+    if (!Number.isInteger(pad) || pad < 0 || pad >= 16) return;
+    this.ensure();
+    if (this.resample) this.finishResample(false);
+    const bpm = this.bpm > 0 ? this.bpm : 120;
+    const barSec = 240 / bpm;
+    const unlimited = !Number.isFinite(bars) || bars <= 0;
+    this.resamplingPad = pad;
+    let rec: MediaRecorder;
+    try { rec = new MediaRecorder(this.tap.stream); } catch { this.resamplingPad = -1; this.emitTelemetry(); return; }
+    const res: { pad: number; recorder: MediaRecorder; chunks: Blob[]; timer?: number; unlimited: boolean } = { pad, recorder: rec, chunks: [], unlimited };
+    rec.ondataavailable = e => { if (e.data.size) res.chunks.push(e.data); };
+    try { rec.start(200); } catch { this.resamplingPad = -1; this.emitTelemetry(); return; }
+    this.resample = res;
+    if (!unlimited) {
+      const dur = Math.max(1 / 16, bars) * barSec;
+      res.timer = window.setTimeout(() => { if (this.resample === res) this.finishResample(true); }, dur * 1000);
+    }
+    this.emitTelemetry();
+  }
+  panic() {
+    [...this.voices.keys()].forEach(k => this.noteOff(Number(k), true));
+    this.padSrc.forEach(s => { try { s.stop(); } catch { /* noop */ } });
+    this.padSrc.clear();
+    if (this.resample) this.finishResample(false);
+  }
 }
 
 export const demoEngine = new DemoEngine();

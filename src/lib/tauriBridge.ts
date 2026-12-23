@@ -1,11 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { demoEngine, type Telemetry, type SeqLike } from "./demoEngine";
-import { fakePeaks } from "./demoEngine";
+import { demoEngine, fakePeaks, peaksFromBuffer, type Telemetry, type SeqLike } from "./demoEngine";
 
 export type { Telemetry, SeqLike };
 
-export type ChannelSourceWire = "synth" | `pad:${number}` | { synth?: unknown } | { pad?: number };
+export type ChannelSourceWire = "synth" | `pad:${number}` | `sampler:${number}` | `sampler_pad:${number}` | { synth?: unknown } | { sampler_pad?: number } | { pad?: number };
 export type Command =
   | { type: "noteOn"; channel: number; note: number; velocity: number }
   | { type: "noteOff"; channel: number; note: number }
@@ -59,28 +58,50 @@ export function initBridge(o: BridgeOpts) {
   } else { demoEngine.startTelemetry(); }
 }
 
+const finiteNum = (v: unknown, fallback: number): number =>
+  typeof v === "number" && Number.isFinite(v) ? v : fallback;
+const clampNum = (v: number, min: number, max: number): number => Math.min(max, Math.max(min, v));
+const intInRange = (v: unknown, fallback: number, min: number, max: number): number =>
+  clampNum(Math.round(finiteNum(v, fallback)), min, max);
+
 function normalizeTelemetry(p?: Record<string, unknown> | null): Telemetry {
-  const n = (k: string, d = 0) => typeof p?.[k] === "number" ? Number(p[k]) : d;
+  const n = (k: string, d = 0) => finiteNum(p?.[k], d);
   const arr = (k: string, d: unknown[]) => Array.isArray(p?.[k]) ? (p[k] as unknown[]) : d;
+  const bpm = clampNum(n("bpm", 120), 20, 300);
+  const rawStates = arr("looperStates", arr("looper_states", []));
+  const rawPhases = arr("looperPhase", arr("looper_phase", []));
+  const params = Array.isArray(p?.params)
+    ? (p.params as unknown[]).map(v => finiteNum(v, 0))
+    : undefined;
+  const notesRaw = (p?.active_notes ?? p?.activeNotes) as unknown;
+  const notesLen = typeof p?.active_notes_len === "number" ? Math.max(0, Math.floor(p.active_notes_len as number)) : undefined;
+  const activeNotes = Array.isArray(notesRaw)
+    ? (notesRaw as unknown[]).slice(0, notesLen ?? notesRaw.length)
+      .map(v => typeof v === "number" && Number.isFinite(v) ? Math.round(v) : -1)
+      .filter(v => v >= 0 && v <= 127)
+    : undefined;
+  const padLoadedRaw = (p?.pad_loaded ?? p?.padLoaded) as unknown;
+  const seqStepsRaw = p?.seq_steps;
   return {
-    playing: Boolean(p?.playing), bpm: n("bpm", 120) || 120, bar: n("bar", 1), beat: n("beat"), step16: n("step16", n("step_16")),
-    songStep: n("songStep", n("song_step")), rmsL: n("rmsL", n("rms_l")), rmsR: n("rmsR", n("rms_r")),
-    peakL: n("peakL", n("peak_l")), peakR: n("peakR", n("peak_r")), cpu: n("cpu", n("cpu_load")), voices: n("voices", n("active_voices")),
-    looperStates: arr("looperStates", arr("looper_states", Array(8).fill("empty"))) as string[],
-    looperPhase: arr("looperPhase", arr("looper_phase", Array(8).fill(0))) as number[],
-    currentStep: n("currentStep", n("current_step", -1)), resamplingPad: n("resamplingPad", n("resampling_pad", -1)),
-    selectedPad: n("selectedPad", n("selected_pad")),
-    params: Array.isArray(p?.params) ? (p.params as number[]) : undefined,
-    activeNotes: (() => {
-      const notes = (p?.active_notes ?? p?.activeNotes) as number[] | undefined;
-      const len = typeof p?.active_notes_len === "number" ? p.active_notes_len : notes?.length;
-      return Array.isArray(notes) && len !== undefined ? notes.slice(0, len) : undefined;
-    })(),
-    padActiveMask: typeof p?.pad_active_mask === "number" ? p.pad_active_mask : undefined,
-    padLoaded: (() => { const v = (p?.pad_loaded ?? p?.padLoaded) as unknown; return Array.isArray(v) ? v.map(x => Boolean(x)) : undefined; })(),
-    seqChannel: typeof p?.seq_selected_channel === "number" ? p.seq_selected_channel : undefined,
-    seqPattern: typeof p?.seq_active_pattern === "number" ? p.seq_active_pattern : undefined,
-    seqSteps: Array.isArray(p?.seq_steps) ? (p.seq_steps as number[]) : undefined,
+    playing: Boolean(p?.playing), bpm, bar: Math.max(0, Math.floor(n("bar", 1))), beat: clampNum(Math.floor(n("beat")), 0, 3),
+    step16: clampNum(Math.floor(n("step16", n("step_16"))), 0, 63), songStep: Math.max(0, Math.floor(n("songStep", n("song_step")))),
+    rmsL: n("rmsL", n("rms_l")), rmsR: n("rmsR", n("rms_r")),
+    peakL: n("peakL", n("peak_l")), peakR: n("peakR", n("peak_r")), cpu: n("cpu", n("cpu_load")), voices: Math.max(0, Math.floor(n("voices", n("active_voices")))),
+    looperStates: Array.from({ length: 8 }, (_, i) => typeof rawStates[i] === "string" ? rawStates[i] as string : "empty"),
+    looperPhase: Array.from({ length: 8 }, (_, i) => clampNum(finiteNum(rawPhases[i], 0), 0, 1)),
+    currentStep: intInRange(p?.currentStep ?? p?.current_step, -1, -1, 63),
+    resamplingPad: intInRange(p?.resamplingPad ?? p?.resampling_pad, -1, -1, 15),
+    selectedPad: intInRange(p?.selectedPad ?? p?.selected_pad, 0, 0, 15),
+    params,
+    activeNotes,
+    padActiveMask: typeof p?.pad_active_mask === "number" && Number.isFinite(p.pad_active_mask)
+      ? clampNum(Math.floor(p.pad_active_mask), 0, 0xffff) : undefined,
+    padLoaded: Array.isArray(padLoadedRaw) ? (padLoadedRaw as unknown[]).map(x => Boolean(x)) : undefined,
+    seqChannel: typeof p?.seq_selected_channel === "number" ? intInRange(p.seq_selected_channel, 0, 0, 15) : undefined,
+    seqPattern: typeof p?.seq_active_pattern === "number" ? intInRange(p.seq_active_pattern, 0, 0, 7) : undefined,
+    seqSteps: Array.isArray(seqStepsRaw)
+      ? Array.from({ length: 8 }, (_, i) => intInRange((seqStepsRaw as unknown[])[i], 0, 0, 255))
+      : undefined,
   };
 }
 
@@ -100,9 +121,14 @@ export async function sendCommand(cmd: Command): Promise<unknown> {
       await invoke("send_command", { cmd });
       return undefined;
     } catch (e) {
-      // Sample-load failures must reach the store (was: silent no-op while
-      // the UI optimistically marked the pad loaded -- pads appeared dead).
-      if (cmd.type === "loadSample") throw e;
+      // User-visible file/settings operations must reach the store so errors
+      // are surfaced instead of looking like successful no-ops. Fire-and-forget
+      // control messages keep swallowing transient backend failures.
+      if (
+        cmd.type === "loadSample" || cmd.type === "saveProject" || cmd.type === "openProject" ||
+        cmd.type === "audioSettings" || cmd.type === "setAudioSettings" ||
+        cmd.type === "exportLoop" || cmd.type === "exportMaster" || cmd.type === "getProject"
+      ) throw e;
       return undefined;
     }
   }
@@ -115,16 +141,29 @@ export async function sendCommand(cmd: Command): Promise<unknown> {
     case "setTempo": demoEngine.bpm = cmd.bpm; demoEngine.setParam("tempo", cmd.bpm); break;
     case "triggerPad": demoEngine.triggerPad(cmd.pad, cmd.velocity); break;
     case "releasePad": demoEngine.releasePad(cmd.pad); break;
-    case "loadSample": demoEngine.ensure(); demoEngine.padLoaded[cmd.pad] = true; demoEngine.padNames[cmd.pad] = cmd.path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || `Pad ${cmd.pad + 1}`; opts.onPadPeaks?.(cmd.pad, fakePeaks(cmd.pad + 1), demoEngine.padNames[cmd.pad]); break;
+    case "clearPad": demoEngine.clearPad(cmd.pad); break;
+    case "loadSample": {
+      demoEngine.ensure();
+      const name = cmd.path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || `Pad ${cmd.pad + 1}`;
+      demoEngine.markPadLoaded(cmd.pad, name);
+      const buf = demoEngine.padBuf[cmd.pad];
+      opts.onPadPeaks?.(cmd.pad, buf ? peaksFromBuffer(buf) : fakePeaks(cmd.pad + 1), demoEngine.padNames[cmd.pad]);
+      break;
+    }
     case "looper": demoEngine.looperAction(cmd.track, cmd.action); break;
     case "armResample": demoEngine.armResample(cmd.pad, cmd.bars); break;
     case "panic": demoEngine.panic(); break;
     case "getProject": return { name: "Demo Project", bpm: demoEngine.bpm }; // store owns demo save via localStorage
     case "audioSettings": return { ...demoEngine.audioSettings, devices: ["System Default", "USB Audio Interface", "Launchkey MK4"], inputDevices: ["System Default", "USB Audio Interface"] } as AudioSettings;
     case "setAudioSettings": Object.assign(demoEngine.audioSettings, { deviceId: cmd.deviceId ?? demoEngine.audioSettings.deviceId, sampleRate: cmd.sampleRate ?? demoEngine.audioSettings.sampleRate, bufferSize: cmd.bufferSize ?? demoEngine.audioSettings.bufferSize, inputDevice: cmd.inputDevice ?? demoEngine.audioSettings.inputDevice }); return { ...demoEngine.audioSettings };
-    case "saveProject": try { localStorage.setItem("noizmaker-demo-project", cmd.path); } catch { /* noop */ } break;
-    case "exportLoop": demoEngine.looperAction(cmd.track, "export"); break;
-    case "exportMaster": break;
+    // Demo project persistence is owned by the store (it has the full UI state).
+    case "saveProject": break;
+    case "exportLoop":
+      if (!Number.isInteger(cmd.track) || cmd.track < 0 || cmd.track >= 8) throw new Error("track out of range");
+      if (!demoEngine.loopers[cmd.track]?.url) throw new Error("invalid or empty track");
+      demoEngine.looperAction(cmd.track, "export");
+      return undefined;
+    case "exportMaster": return demoEngine.exportMaster(cmd.path);
     default: break; // sequencer edits already optimistic in store; demo reads them via getSequencer
   }
   return undefined;
@@ -137,21 +176,47 @@ export function normalizeProject(raw: unknown): Record<string, unknown> | null {
   const params: Record<string, number> = {};
   if (Array.isArray(p.params)) {
     for (const pair of p.params as unknown[]) {
-      if (Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "number") params[pair[0]] = pair[1];
+      if (Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "number" && Number.isFinite(pair[1])) {
+        params[pair[0]] = pair[1];
+      }
     }
   }
   const srcStr = (s: unknown): string => {
     if (s === "synth") return "synth";
+    if (typeof s === "string") {
+      const m = /^(?:pad|sampler|sampler_pad):(\d+)$/.exec(s);
+      if (m) {
+        const n = Number(m[1]);
+        return Number.isInteger(n) && n >= 0 && n < 16 ? `pad:${n}` : "synth";
+      }
+      return "synth";
+    }
     if (s && typeof s === "object") {
       const o = s as Record<string, unknown>;
+      if ("synth" in o) return "synth";
       const n = o.sampler_pad ?? o.samplerPad ?? o.pad;
-      if (typeof n === "number") return `pad:${n}`;
+      if (typeof n === "number" && Number.isInteger(n) && n >= 0 && n < 16) return `pad:${n}`;
+      if (typeof n === "string" && /^\d+$/.test(n)) {
+        const parsed = Number(n);
+        if (Number.isInteger(parsed) && parsed >= 0 && parsed < 16) return `pad:${parsed}`;
+      }
     }
     return "synth";
   };
   const sources = Array.isArray(p.channel_sources) ? (p.channel_sources as unknown[]).map(srcStr) : [];
   const names = ["Synth Lead", "Kick", "Snare", "Hat", "Chord Pad", "Perc", "Bass Synth", "Pluck"];
-  const mkStep = () => ({ active: false, velocity: 100, note: 60, probability: 1 });
+  const mkStep = () => ({ active: false, velocity: 100, note: 60, probability: 1, micro_shift: 0 });
+  const stepFrom = (raw: unknown) => {
+    if (!raw || typeof raw !== "object") return mkStep();
+    const st = raw as Record<string, unknown>;
+    return {
+      active: Boolean(st.active),
+      velocity: intInRange(st.velocity, 100, 0, 127),
+      note: intInRange(st.note, 60, 0, 127),
+      probability: clampNum(finiteNum(st.probability, 1), 0, 1),
+      micro_shift: intInRange(st.micro_shift ?? st.microShift, 0, -128, 127),
+    };
+  };
   const rp = Array.isArray(p.patterns) ? (p.patterns as unknown[]) : [];
   const patterns = Array.from({ length: 8 }, (_, pi) =>
     Array.from({ length: 8 }, (_, ci) => {
@@ -161,25 +226,22 @@ export function normalizeProject(raw: unknown): Record<string, unknown> | null {
         name: names[ci],
         source: sources[ci] ?? "synth",
         muted: false,
-        steps: Array.from({ length: 64 }, (_, si) => {
-          const st = rawSteps[si] as Record<string, unknown> | undefined;
-          return st
-            ? { active: Boolean(st.active), velocity: Number(st.velocity ?? 100), note: Number(st.note ?? 60), probability: Number(st.probability ?? 1) }
-            : mkStep();
-        }),
+        steps: Array.from({ length: 64 }, (_, si) => stepFrom(rawSteps[si])),
       };
     }),
   );
-  const sampleNames = Array.isArray(p.sample_names) ? (p.sample_names as unknown[]).map(x => String(x ?? "")) : [];
+  const rawNames = Array.isArray(p.sample_names) ? (p.sample_names as unknown[]) : [];
+  const sampleNames = Array.from({ length: 16 }, (_, i) => typeof rawNames[i] === "string" ? rawNames[i] as string : "");
+  const bpmRaw = p.bpm;
   return {
     name: typeof p.name === "string" ? p.name : undefined,
-    bpm: typeof p.bpm === "number" ? p.bpm : undefined,
-    swing: typeof p.swing === "number" ? p.swing : undefined,
-    masterGain: typeof p.master_gain === "number" ? p.master_gain : undefined,
+    bpm: typeof bpmRaw === "number" && Number.isFinite(bpmRaw) ? clampNum(bpmRaw, 20, 300) : undefined,
+    swing: typeof p.swing === "number" && Number.isFinite(p.swing) ? clampNum(p.swing, 0, 1) : undefined,
+    masterGain: typeof p.master_gain === "number" && Number.isFinite(p.master_gain) ? clampNum(p.master_gain, 0, 1) : undefined,
     params,
     seqEnabled: typeof p.sequencer_enabled === "boolean" ? p.sequencer_enabled : undefined,
-    seqLength: typeof p.pattern_length === "number" ? p.pattern_length : undefined,
-    activePattern: typeof p.active_pattern === "number" ? p.active_pattern : undefined,
+    seqLength: p.pattern_length !== undefined ? intInRange(p.pattern_length, 16, 1, 64) : undefined,
+    activePattern: p.active_pattern !== undefined ? intInRange(p.active_pattern, 0, 0, 7) : undefined,
     patterns,
     sampleNames,
   };
@@ -193,9 +255,21 @@ export async function getHardwareStatus(): Promise<HardwareStatus> {
   return { connected: false, name: "Launchkey MK4 (demo)", mode: "Demo mode — connect Launchkey in desktop app", demo: true };
 }
 export async function getPadPeaks(pad: number): Promise<number[][]> {
-  if (isTauri()) { try { const flat = await invoke<number[]>("get_pad_peaks", { pad, points: 256 }); const pairs: number[][] = []; for (let i = 0; i + 1 < flat.length; i += 2) pairs.push([flat[i], flat[i + 1]]); return pairs.length ? pairs : fakePeaks(pad + 1); } catch { return fakePeaks(pad + 1); } }
-  const buf = demoEngine.padBuf[pad]; if (buf) { const { peaksFromBuffer } = await import("./demoEngine"); return peaksFromBuffer(buf); }
-  return fakePeaks(pad + 1);
+  if (!Number.isInteger(pad) || pad < 0 || pad >= 16) return [];
+  if (isTauri()) {
+    try {
+      const flat = await invoke<number[]>("get_pad_peaks", { pad, points: 256 });
+      const pairs: number[][] = [];
+      for (let i = 0; i + 1 < flat.length; i += 2) {
+        const mn = flat[i], mx = flat[i + 1];
+        if (Number.isFinite(mn) && Number.isFinite(mx)) pairs.push([mn, mx]);
+      }
+      return pairs;
+    } catch { return []; }
+  }
+  const buf = demoEngine.padBuf[pad];
+  if (buf) return peaksFromBuffer(buf);
+  return demoEngine.padLoaded[pad] ? fakePeaks(pad + 1) : [];
 }
 export { demoEngine };
 export type { Telemetry as BridgeTelemetry };

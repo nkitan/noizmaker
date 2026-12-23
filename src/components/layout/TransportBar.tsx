@@ -27,7 +27,7 @@ export function TransportBar() {
   const master = useStudio(s => s.masterGain); const t = useStudio(s => s.telemetry);
   const setSettingsOpen = useStudio(s => s.setSettingsOpen); const saveProject = useStudio(s => s.saveProject); const openProject = useStudio(s => s.openProject);
   const [masterRec, setMasterRec] = React.useState(false);
-  const panic = useStudio(s => s.panic); const saveMsg = useStudio(s => s.saveMsg);
+  const panic = useStudio(s => s.panic); const saveMsg = useStudio(s => s.saveMsg); const showMessage = useStudio(s => s.showMessage);
   const armed = useStudio(s => s.looperTracks.some(x => x.state === "recording" || x.state === "armed"));
   return <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-zinc-800 bg-panel px-3 py-1.5 shadow-inset1 z-20">
     <div className="flex items-center gap-2 pr-1">
@@ -78,7 +78,11 @@ export function TransportBar() {
       <div className="flex items-center gap-1">
         <Button size="xs" variant="outline" onClick={() => void saveProject()}><Save className="h-3 w-3" /> Save</Button>
         <Button size="xs" variant="outline" onClick={() => void openProject()}><FolderOpen className="h-3 w-3" /> Open</Button>
-        <Button size="xs" variant={masterRec ? "danger" : "outline"} onClick={() => { void sendCommand({ type: "exportMaster", path: "master.wav" }); setMasterRec(r => !r); }} title={masterRec ? "Stop recording and write master.wav" : "Start recording master bus to master.wav (press Export again to write)"}><Download className="h-3 w-3" /> {masterRec ? "Stop + Export" : "Record Master"}</Button>
+        <Button size="xs" variant={masterRec ? "danger" : "outline"} onClick={() => {
+          void sendCommand({ type: "exportMaster", path: "master.wav" })
+            .then(res => setMasterRec(prev => typeof res === "boolean" ? res : !prev))
+            .catch(e => showMessage(`Master export failed: ${String(e)}`, 4000));
+        }} title={masterRec ? "Stop recording and write master.wav" : "Start recording master bus to master.wav (press Export again to write)"}><Download className="h-3 w-3" /> {masterRec ? "Stop + Export" : "Record Master"}</Button>
         <Button size="icon" variant="ghost" onClick={() => setSettingsOpen(true)} title="Audio settings"><Settings className="h-4 w-4" /></Button>
       </div>
     </div>

@@ -4,7 +4,6 @@ import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Upload, Trash2, Repeat } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { getPadPeaks } from "@/lib/tauriBridge";
 
 export function PadGrid({ compact = false }: { compact?: boolean }) {
   const pads = useStudio(s => s.pads); const selectedPad = useStudio(s => s.selectedPad);
@@ -27,7 +26,7 @@ export function PadGrid({ compact = false }: { compact?: boolean }) {
       <div className="flex items-center gap-2">
         <span className="hidden md:inline font-mono text-[10px] text-zinc-600">click = trigger · Shift / right-click = resample arm · keys 1–8</span>
         <Button size="xs" variant="outline" onClick={() => { loadFor.current = selectedPad; fileRef.current?.click(); }}><Upload className="h-3 w-3" /> Load WAV → Pad {selectedPad + 1}</Button>
-        <input ref={fileRef} type="file" accept="audio/*,.wav" className="hidden" onChange={async e => { const f = e.target.files?.[0]; if (f) { await loadPadFile(loadFor.current, f); void getPadPeaks(loadFor.current).catch(() => undefined); } e.target.value = ""; }} />
+        <input ref={fileRef} type="file" accept="audio/*,.wav" className="hidden" onChange={async e => { const f = e.target.files?.[0]; if (f) { await loadPadFile(loadFor.current, f); } e.target.value = ""; }} />
       </div></CardHeader>
     <CardContent className="p-2">
       <div className="grid grid-cols-8 gap-1.5">

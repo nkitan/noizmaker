@@ -20,7 +20,7 @@ function Ring({ phase, color, state }: { phase: number; color: string; state: st
   </svg>;
 }
 export function LoopTrackCard({ index }: { index: number }) {
-  const track = useStudio(s => s.looperTracks[index]); const looperAction = useStudio(s => s.looperAction);
+  const track = useStudio(s => s.looperTracks[index]); const looperAction = useStudio(s => s.looperAction); const showMessage = useStudio(s => s.showMessage);
   const st = STATE_STYLE[track?.state] ?? STATE_STYLE.empty;
   const phase = track?.phase ?? 0;
   const act = (a: string) => looperAction(index, a);
@@ -31,7 +31,7 @@ export function LoopTrackCard({ index }: { index: number }) {
     </div>
     <div className="relative mx-auto h-[76px] w-[76px]">
       <Ring phase={phase} color={st.ring} state={track.state} />
-      <button onClick={() => act(track.state === "playing" || track.state === "muted" ? "stop" : "play")} aria-label={`Loop ${index + 1} play/stop`}
+      <button onClick={() => act(track.state === "playing" ? "stop" : track.state === "muted" ? "unmute" : "play")} aria-label={`Loop ${index + 1} play/stop`}
         className="absolute inset-[14px] flex items-center justify-center rounded-full bg-zinc-900 border border-zinc-700 text-zinc-200 hover:bg-zinc-800">
         {track.state === "playing" ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 text-green-400" />}
       </button>
@@ -45,6 +45,9 @@ export function LoopTrackCard({ index }: { index: number }) {
       <Button size="xs" variant="ghost" onClick={() => act("undo")}><Undo2 className="h-3 w-3" />Undo</Button>
       <Button size="xs" variant="ghost" onClick={() => act("clear")}><Eraser className="h-3 w-3" />Clear</Button>
     </div>
-    <Button size="xs" variant="ghost" className="mt-1 w-full text-zinc-500" onClick={() => { void sendCommand({ type: "exportLoop", track: index, path: `loop-${index + 1}.wav` }); act("export"); }}><Download className="h-3 w-3" />Export loop</Button>
+    <Button size="xs" variant="ghost" className="mt-1 w-full text-zinc-500" onClick={() => {
+      void sendCommand({ type: "exportLoop", track: index, path: `loop-${index + 1}.wav` })
+        .catch(e => showMessage(`Loop export failed: ${String(e)}`, 4000));
+    }}><Download className="h-3 w-3" />Export loop</Button>
   </div>;
 }
