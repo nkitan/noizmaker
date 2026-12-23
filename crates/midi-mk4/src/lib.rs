@@ -755,33 +755,33 @@ fn handle_daw(tx: &std::sync::mpsc::Sender<AudioCommand>, shared: &Shared, msg: 
             // DAW-layout pads: notes 0x60..0x77. DAW-Drum-layout pads: ch10
             // notes 36..51. Anything else on this port is a redirected key.
             let pad = pad_index_from_note(msg[1]);
-            let is_pad = pad.is_some() && ((0x60..=0x77).contains(&msg[1]) || ch == 9);
-            if is_pad {
-                if vel > 0 && in_handshake_notes(shared) {
-                    return;
-                }
-                let pad = pad.unwrap();
-                let selch = shared.selected_channel.load(Ordering::Relaxed);
-                if vel > 0 {
-                    // Selecting the pad in the engine keeps UI selection,
-                    // sample-param edits and resample targeting in sync.
-                    if mode == PadMode::Sampler && !shift {
-                        push(tx, AudioCommand::SelectPad { pad });
+            match pad {
+                Some(pad) if (0x60..=0x77).contains(&msg[1]) || ch == 9 => {
+                    if vel > 0 && in_handshake_notes(shared) {
+                        return;
                     }
-                    if let Some(cmd) = translate_pad_shifted(mode, pad, vel, selch, shift) {
+                    let selch = shared.selected_channel.load(Ordering::Relaxed);
+                    if vel > 0 {
+                        // Selecting the pad in the engine keeps UI selection,
+                        // sample-param edits and resample targeting in sync.
+                        if mode == PadMode::Sampler && !shift {
+                            push(tx, AudioCommand::SelectPad { pad });
+                        }
+                        if let Some(cmd) = translate_pad_shifted(mode, pad, vel, selch, shift) {
+                            push(tx, cmd);
+                        }
+                    } else if let Some(cmd) = translate_pad_release(mode, pad) {
                         push(tx, cmd);
                     }
-                } else if let Some(cmd) = translate_pad_release(mode, pad) {
-                    push(tx, cmd);
                 }
-            } else if ch == 15 && (msg[1] == 11 || msg[1] == 12) {
-                // Echo of our ENTER_DAW / feature-enable (9F 0Bh/0Ch 7Fh):
-                // never a performance note.
-                if vel > 0 && midi_debug() {
-                    eprintln!("[midi:daw] handshake echo ignored note={}", msg[1]);
+                _ if ch == 15 && (msg[1] == 11 || msg[1] == 12) => {
+                    // Echo of our ENTER_DAW / feature-enable (9F 0Bh/0Ch 7Fh):
+                    // never a performance note.
+                    if vel > 0 && midi_debug() {
+                        eprintln!("[midi:daw] handshake echo ignored note={}", msg[1]);
+                    }
                 }
-            } else {
-                handle_keys(tx, shared, msg);
+                _ => handle_keys(tx, shared, msg),
             }
         }
         0xB0 => {
@@ -790,7 +790,7 @@ fn handle_daw(tx: &std::sync::mpsc::Sender<AudioCommand>, shared: &Shared, msg: 
             let channel = msg[0] & 0x0F;
             // Shift state reports (ch7 feature reports): this is how the
             // physical Shift button reaches the host in DAW mode.
-            if (cc == CC_SHIFT || cc == CC_SHIFT_ALT) && (channel == 6 || cc == CC_SHIFT_ALT) {
+            if (cc == CC_SHIFT || cc == CC_SHIFT_ALT) && channel == 6 {
                 shared.shift.store(value > 0, Ordering::Relaxed);
                 return;
             }
@@ -938,12 +938,12 @@ impl Launchkey {
             .find(|(_, n)| is_launch(n) && !is_daw(n))
             .map(|(p, _)| p.clone())
             .or_else(|| daw_in.clone());
-        if daw_in.is_none() || daw_out.is_none() {
+        let (Some(daw_in), Some(daw_out)) = (daw_in, daw_out) else {
             return Err(format!(
                 "Launchkey Mini MK4 DAW port not found. Inputs: {:?} Outputs: {:?}",
                 in_names, out_names
             ));
-        }
+        };
         let shared = Arc::new(Shared::new());
 
         // Keys port callback
@@ -951,7 +951,7 @@ impl Launchkey {
         if let Some(p) = &keys_port {
             let tx2 = tx.clone();
             let sh = shared.clone();
-            let is_daw_port = daw_in.as_ref() == Some(p);
+            let is_daw_port = &daw_in == p;
             let conn = input
                 .connect(
                     p,
@@ -969,13 +969,14 @@ impl Launchkey {
             keys_conn = Some(conn);
         }
         let mut daw_conn = None;
-        if daw_in.as_ref() != keys_port.as_ref() {
-            if let Some(p) = &daw_in {
+        if Some(&daw_in) != keys_port.as_ref() {
+            {
                 // midir 0.10 `connect` consumes MidiInput; fresh instance per connection.
                 let input2 = midir::MidiInput::new("midi-mk4-daw-input")
                     .map_err(|e| format!("MidiInput DAW: {e}"))?;
                 let tx2 = tx.clone();
                 let sh = shared.clone();
+                let p = &daw_in;
                 daw_conn = Some(
                     input2
                         .connect(
@@ -989,7 +990,7 @@ impl Launchkey {
             }
         }
         let mut out_conn = output
-            .connect(&daw_out.unwrap(), "midi-mk4-daw-out")
+            .connect(&daw_out, "midi-mk4-daw-out")
             .map_err(|e| format!("connect DAW out: {e}"))?;
         if midi_debug() {
             eprintln!(
@@ -1373,5 +1374,62 @@ mod tests {
             assert_eq!(pad_index_from_note(pad_note(i)), Some(i));
         }
         assert_eq!(pad_index_from_note(0x3C), None);
+    }
+
+    #[test]
+    fn daw_shift_reports_only_on_feature_channel() {
+        let shared = Shared::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Wrong channel must not toggle shift.
+        handle_daw(&tx, &shared, &[0xB0, CC_SHIFT, 127]);
+        assert!(!shared.shift.load(Ordering::Relaxed));
+        // Feature reports arrive on channel 7 (status B6h).
+        handle_daw(&tx, &shared, &[0xB6, CC_SHIFT, 127]);
+        assert!(shared.shift.load(Ordering::Relaxed));
+        handle_daw(&tx, &shared, &[0xB6, CC_SHIFT_ALT, 0]);
+        assert!(!shared.shift.load(Ordering::Relaxed));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn daw_pad_press_selects_and_triggers_after_handshake() {
+        let shared = Shared::new();
+        *shared.born.lock().unwrap_or_else(|e| e.into_inner()) =
+            std::time::Instant::now() - std::time::Duration::from_secs(4);
+        shared
+            .mode
+            .store(PadMode::Sampler.to_u8(), Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        handle_daw(&tx, &shared, &[0x90, 0x65, 100]); // pad 5
+        let cmds: Vec<AudioCommand> = rx.try_iter().collect();
+        assert!(matches!(cmds[0], AudioCommand::SelectPad { pad: 5 }));
+        assert!(matches!(
+            cmds[1],
+            AudioCommand::TriggerPad {
+                pad: 5,
+                velocity: 100
+            }
+        ));
+        handle_daw(&tx, &shared, &[0x80, 0x65, 0]);
+        let cmds: Vec<AudioCommand> = rx.try_iter().collect();
+        assert!(matches!(cmds[0], AudioCommand::ReleasePad { pad: 5 }));
+    }
+
+    #[test]
+    fn daw_non_pad_note_falls_through_to_synth() {
+        let shared = Shared::new();
+        *shared.born.lock().unwrap_or_else(|e| e.into_inner()) =
+            std::time::Instant::now() - std::time::Duration::from_secs(4);
+        let (tx, rx) = std::sync::mpsc::channel();
+        handle_daw(&tx, &shared, &[0x90, 0x3C, 100]);
+        let cmds: Vec<AudioCommand> = rx.try_iter().collect();
+        assert!(matches!(
+            cmds[0],
+            AudioCommand::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 100
+            }
+        ));
     }
 }
