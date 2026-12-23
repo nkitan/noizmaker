@@ -24,12 +24,15 @@ pnpm run build && cargo build -p noizmaker   # plain cargo build (Tauri CLI opti
   command to `src/lib/demoEngine.ts`, a self-contained WebAudio engine (2-osc poly synth with
   filter/drive/delay/reverb/chorus, synthesized + loaded-sample pads, lookahead step sequencer,
   MediaRecorder looper/resampler on a stream tap, ~30 fps telemetry). Project save downloads a
-  JSON file and also keeps a copy in `localStorage`.
+  JSON snapshot and also keeps the full project state in `localStorage` (the demo Open button
+  restores it).
 - **Desktop (Tauri v2)**: `window.__TAURI_INTERNALS__` present → commands go over IPC
-  (`audio_command`, `get_project`, `save_project`, `open_project`, `export_loop`,
-  `export_master`, `audio_settings`, `set_audio_settings`, `hardware_status`,
-  `get_pad_peaks`) and telemetry/peaks arrive as Tauri events (`telemetry`, `pad-peaks`).
-  Wire format is the JSON `Command` union in `tauriBridge.ts`, mirroring `crates/protocol`.
+  (`send_command`, `get_project`, `save_project`, `open_project`, `load_sample`, `export_loop`,
+  `export_master`, `audio_settings`, `set_audio_settings`, `hardware_status`, `set_mode`,
+  `sync_hardware_sequencer`, `get_pad_peaks`) and telemetry/peaks arrive as Tauri events
+  (`telemetry`, `pad-peaks`). Wire format is the JSON `Command` union in `tauriBridge.ts`,
+  mirroring `crates/protocol`. User-visible file/settings operations surface backend errors
+  in the transport status line instead of failing silently.
 
 ## Shortcuts
 
@@ -57,19 +60,41 @@ pnpm run build && cargo build -p noizmaker   # plain cargo build (Tauri CLI opti
   AudioSettingsDialog, RotaryKnob, SynthRack, PianoKeys, PadGrid, WaveformEditor,
   LooperDeck/LoopTrackCard, ChannelRack/StepButton/VelocityLane.
 
-## Shortcuts taken (demo-only simplifications)
+## Behavior notes and limits
 
-- Looper records the master tap with `MediaRecorder` for one bar, then loops an `Audio` element; overdub re-records the live mix and replaces the take (undo swaps back).
-- Resample records the tap for the armed bars and decodes it into the pad; unsupported codecs fail silently.
-- Pad sounds without a loaded file are synthesized per pad class; loaded WAVs play through WebAudio with trim/pitch.
-- Hardware status polls `hardware_status` every 2 s on desktop; in the browser it reports demo mode.
+- **Projects**: Desktop `save_project` treats the path as a `.llproj` directory and writes
+  `project.json` plus `samples/`; the default save path is `noizmaker-project.llproj`.
+  `open_project` validates and loads every referenced WAV before mutating engine/UI state, so a
+  missing/corrupt sample fails cleanly without leaving a half-open project. The UI prompt is
+  still a plain `window.prompt`.
+- **Samples**: WAV loading accepts PCM 8/16/24/32-bit for mono/stereo, rejects empty/unsupported
+  files with an actionable error, resamples to the engine rate, and preserves signed stereo
+  min/max peaks. 24-bit PCM uses full-scale signed scaling. `get_pad_peaks` returns an empty
+  array for empty pads, and the waveform editor clears stale peaks on load/clear/failure.
+- **Validation**: IPC command parsing rejects unknown enum actions, wrong field types,
+  non-finite numbers, out-of-range pads/tracks/parameters, and oversized parameter arrays.
+  Project JSON is normalized/sanitized on load (including `micro_shift`, step ranges, 16 sample
+  slots, and channel-source variants).
+- **Looper**: Stop pauses and keeps the loop in a muted state (matching the Rust engine), Play
+  resumes, Undo swaps the previous take back, and Clear stops/cancels any active recorder and
+  releases its object URLs. The demo editor's main play button unmutes a stopped loop instead of
+  getting stuck in stop.
+- **Demo engine**: Telemetry stays live across transport stop/start, stale scheduler callbacks
+  are ignored after stop/restart, sequencer steps past the active pattern length are silent, and
+  looper/resampler recorders are generation-guarded against clear/restart races.
+- **Demo-only simplifications**: Looper records the master tap with `MediaRecorder` for one bar,
+  then loops an `Audio` element; overdub re-records the live mix and replaces the take (undo swaps
+  back). Resample records the tap for the armed bars and decodes it into the pad; unsupported
+  codecs fail silently. Pad sounds without a loaded file are synthesized per pad class; loaded
+  WAVs play through WebAudio with trim/pitch. Hardware status polls `hardware_status` every 2 s on
+  desktop; in the browser it reports demo mode.
 
 ## Desktop build (Tauri v2 + Rust) — integration notes
 
 System deps (Arch): `sudo pacman -S webkit2gtk-4.1 gtk3 libappindicator-gtk3 alsa-lib` (Debian equivalents per Tauri docs). Then:
 
 ```bash
-cargo test -p protocol -p dsp-engine -p midi-mk4   # 21 tests, no display/audio needed
+cargo test -p protocol -p dsp-engine -p midi-mk4   # 49 tests, no display/audio needed
 pnpm install && pnpm run build
 cargo build -p noizmaker && ./target/debug/noizmaker   # or: cargo tauri dev
 ```
@@ -90,6 +115,9 @@ Remaining known limits:
   Rust engine snapshot, but the filepath prompt is a plain `window.prompt`.
 - Launchkey OLED SysEx body and palette indices are best-known values
   (see `crates/midi-mk4`); verify against hardware.
+- Master export is a two-call flow (first starts recording, second stops and writes
+  WAV); the frontend button reflects that, but a stop with no captured frames reports
+  the backend error rather than writing an empty file.
 
 ## Project Structure
 
@@ -119,7 +147,7 @@ noizmaker/
 pnpm install
 pnpm run typecheck       # frontend type check
 pnpm run build           # frontend production build (Vite) -> dist/
-cargo test --workspace   # requires dist/ first: src-tauri embeds it via
+cargo test --workspace   # 63 tests; requires dist/ first: src-tauri embeds it via
                          # generate_context! (frontendDist in tauri.conf.json);
                          # without it the build fails in the Tauri macro.
                          # Rust-only alternative (no dist needed):
