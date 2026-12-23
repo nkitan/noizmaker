@@ -19,6 +19,10 @@ const fn pidx(id: ParamId) -> usize {
     id as usize
 }
 
+/// Fixed pending-event capacity. 16 channels can enqueue 32 note/gate events
+/// per step; 512 slots cover micro-shifted gates across many steps without RT allocation.
+const PENDING_CAP: usize = 512;
+
 #[derive(Clone, Copy)]
 enum PendingKind {
     SynthOn {
@@ -83,7 +87,7 @@ pub struct MasterEngine {
     current_step: i32,
     seq_countdown: f32,
     next_bar_at: f64,
-    pending: [Option<Pending>; 64],
+    pending: [Option<Pending>; PENDING_CAP],
     rng: sequencer::Rng,
     selected_pad: usize,
     resample: Resample,
@@ -174,7 +178,7 @@ impl MasterEngine {
             current_step: -1,
             seq_countdown: 0.0,
             next_bar_at: f64::INFINITY,
-            pending: [None; 64],
+            pending: [None; PENDING_CAP],
             rng: sequencer::Rng(0x1234567),
             selected_pad: 0,
             resample: Resample::new(max_loop_frames),
@@ -229,7 +233,7 @@ impl MasterEngine {
     }
 
     fn dispatch_due(&mut self) {
-        for i in 0..64 {
+        for i in 0..PENDING_CAP {
             if let Some(p) = self.pending[i] {
                 if p.at <= self.clock_pos + 1e-6 {
                     self.pending[i] = None;
@@ -300,16 +304,9 @@ impl MasterEngine {
 
     fn start_resample_if_pending(&mut self) {
         if self.resample.active && !self.resample.started {
+            // Buffer capacity is prepared in ArmResample (non-RT); this path
+            // runs inside process_block and must stay allocation-free.
             self.resample.started = true;
-            if let Some(v) = Arc::get_mut(&mut self.resample.capture) {
-                v.resize(self.resample.target_frames * 2, 0.0);
-            } else {
-                // capture Arc shared (host clone) — replace in this non-start context is
-                // only reached at bar boundaries; allocate fresh capacity here.
-                let mut v = Vec::with_capacity(self.max_loop_frames * 2);
-                v.resize(self.resample.target_frames * 2, 0.0);
-                self.resample.capture = Arc::new(v);
-            }
             self.resample.frames_done = 0;
         }
     }
@@ -321,19 +318,28 @@ impl MasterEngine {
         let pad = self.resample.pad.min(15);
         let done = self.resample.frames_done;
         if done > 0 {
-            if let Some(v) = Arc::get_mut(&mut self.resample.capture) {
-                v.truncate(done * 2);
+            let trimmed = if let Some(v) = Arc::get_mut(&mut self.resample.capture) {
+                let want = done * 2;
+                if v.len() > want {
+                    v.truncate(want);
+                }
+                v.len() == want
+            } else {
+                false
+            };
+            if trimmed {
+                // allocation-free Arc swap into pad slot
+                std::mem::swap(
+                    &mut self.sampler.pads[pad].buffer,
+                    &mut self.resample.capture,
+                );
+                let p = &mut self.sampler.pads[pad];
+                p.active = false;
+                p.env = 0.0;
+                p.releasing = false;
+                p.held = false;
+                p.name.clear();
             }
-            // allocation-free Arc swap into pad slot
-            std::mem::swap(
-                &mut self.sampler.pads[pad].buffer,
-                &mut self.resample.capture,
-            );
-            let p = &mut self.sampler.pads[pad];
-            p.active = false;
-            p.env = 0.0;
-            p.releasing = false;
-            p.held = false;
         }
         self.resample.active = false;
         self.resample.started = false;
@@ -375,7 +381,7 @@ impl MasterEngine {
             AudioCommand::AllNotesOff => {
                 self.synth.all_off();
                 self.sampler.all_off();
-                self.pending = [None; 64];
+                self.pending = [None; PENDING_CAP];
                 if self.resample.active && self.resample.unlimited {
                     self.finish_resample();
                 }
@@ -386,8 +392,11 @@ impl MasterEngine {
                 }
                 let i = pidx(*param);
                 let mut v = *value;
-                if *param == ParamId::Tempo {
-                    v = v.clamp(20.0, 300.0);
+                match param {
+                    ParamId::Tempo => v = v.clamp(20.0, 300.0),
+                    ParamId::Swing => v = v.clamp(0.0, 0.75),
+                    ParamId::MasterGain => v = v.clamp(0.0, 2.0),
+                    _ => {}
                 }
                 self.target[i] = v;
                 match param {
@@ -424,10 +433,19 @@ impl MasterEngine {
                     self.current_step = -1;
                     self.seq_countdown = 0.0;
                     self.next_bar_at = self.spb();
-                    self.pending = [None; 64];
+                    self.pending = [None; PENDING_CAP];
                 } else if !*playing {
+                    // Release any notes whose scheduled gate-off was still queued;
+                    // clearing pending without this would leave stuck voices.
+                    for slot in self.pending.iter().flatten() {
+                        match slot.kind {
+                            PendingKind::SynthOff { note } => self.synth.note_off(note),
+                            PendingKind::PadOff { pad } => self.sampler.release(pad),
+                            _ => {}
+                        }
+                    }
                     self.playing = false;
-                    self.pending = [None; 64];
+                    self.pending = [None; PENDING_CAP];
                     self.current_step = -1;
                 }
             }
@@ -440,12 +458,12 @@ impl MasterEngine {
             }
             AudioCommand::SetSwing { value } => {
                 if value.is_finite() {
-                    self.target[pidx(ParamId::Swing)] = *value;
+                    self.target[pidx(ParamId::Swing)] = value.clamp(0.0, 0.75);
                 }
             }
             AudioCommand::SetMasterGain { value } => {
                 if value.is_finite() {
-                    self.target[pidx(ParamId::MasterGain)] = *value;
+                    self.target[pidx(ParamId::MasterGain)] = value.clamp(0.0, 2.0);
                 }
             }
             AudioCommand::SelectPad { pad } => {
@@ -458,13 +476,9 @@ impl MasterEngine {
                 choke_group,
             } => {
                 if *pad < 16 {
-                    let buf: Arc<Vec<f32>> = if data.len() % 2 == 1 {
-                        let mut v = Vec::with_capacity(data.len() - 1);
-                        v.extend_from_slice(&data[..data.len() - 1]);
-                        Arc::new(v)
-                    } else {
-                        data.clone()
-                    };
+                    // Keep the incoming Arc (no RT allocation); odd trailing
+                    // samples are ignored because frames are derived from len/2.
+                    let buf: Arc<Vec<f32>> = data.clone();
                     let p = &mut self.sampler.pads[*pad];
                     p.buffer = buf;
                     p.name = name.clone();
@@ -505,19 +519,19 @@ impl MasterEngine {
                     ((bars.max(1.0 / 16.0)) as f64 * self.spb()) as usize
                 };
                 let target_frames = target_frames.clamp(1, self.max_loop_frames);
-                // Ensure a unique, sufficiently-capacity capture Arc (non-RT context: may allocate).
+                // Prepare a unique, fully sized capture buffer here (non-RT
+                // command context) so process_block never allocates or resizes.
                 let need = target_frames * 2;
-                let unique = Arc::get_mut(&mut self.resample.capture);
-                match unique {
+                match Arc::get_mut(&mut self.resample.capture) {
                     Some(v) => {
-                        if v.capacity() < need {
-                            v.reserve_exact(need - v.len());
-                        }
                         v.clear();
+                        v.reserve(need);
+                        v.resize(need, 0.0);
                     }
                     None => {
-                        self.resample.capture =
-                            Arc::new(Vec::with_capacity(self.max_loop_frames * 2));
+                        let mut v = Vec::with_capacity(need);
+                        v.resize(need, 0.0);
+                        self.resample.capture = Arc::new(v);
                     }
                 }
                 self.resample.active = true;
@@ -526,11 +540,6 @@ impl MasterEngine {
                 self.resample.frames_done = 0;
                 self.resample.unlimited = unlimited;
                 self.resample.started = !self.playing;
-                if self.resample.started {
-                    if let Some(v) = Arc::get_mut(&mut self.resample.capture) {
-                        v.resize(need, 0.0);
-                    }
-                }
             }
             AudioCommand::Looper { track, action } => {
                 let bpm = self.bpm();
@@ -590,8 +599,9 @@ impl MasterEngine {
             AudioCommand::Panic => {
                 self.synth.panic();
                 self.sampler.panic();
-                self.pending = [None; 64];
+                self.pending = [None; PENDING_CAP];
                 self.resample.active = false;
+                self.resample.started = false;
                 self.resample.frames_done = 0;
             }
         }
@@ -702,6 +712,11 @@ impl MasterEngine {
                 peak_r = orr.abs();
             }
         }
+        if out.len() % 2 == 1 {
+            if let Some(last) = out.last_mut() {
+                *last = 0.0;
+            }
+        }
         let inv = 1.0 / frames as f32;
         self.last_rms_l = (sum_l * inv).sqrt();
         self.last_rms_r = (sum_r * inv).sqrt();
@@ -800,6 +815,10 @@ impl MasterEngine {
     }
 
     pub fn apply_project(&mut self, p: &Project) {
+        // Apply a complete project state: reset omitted params/sources/steps to
+        // defaults, then copy whatever lengths the project provides without panicking.
+        self.target = default_params();
+        self.cur = self.target;
         for (id, v) in &p.params {
             self.handle_command(&AudioCommand::SetParam {
                 param: *id,
@@ -811,16 +830,23 @@ impl MasterEngine {
         self.handle_command(&AudioCommand::SetMasterGain {
             value: p.master_gain,
         });
+        self.seq.sources = [ChannelSource::Synth; 16];
         for (ch, src) in p.channel_sources.iter().enumerate().take(16) {
             self.handle_command(&AudioCommand::SequencerSetChannelSource {
                 channel: ch,
                 source: *src,
             });
         }
+        for pat in self.seq.patterns.iter_mut() {
+            for ch in pat.iter_mut() {
+                ch.fill(StepData::default());
+            }
+        }
         // patterns/channels/steps copied directly to preserve micro_shift (no command carries it)
         for (dst_pat, src_pat) in self.seq.patterns.iter_mut().zip(p.patterns.iter()) {
             for (dst_ch, src_ch) in dst_pat.iter_mut().zip(src_pat.iter()) {
-                dst_ch.copy_from_slice(src_ch);
+                let n = dst_ch.len().min(src_ch.len());
+                dst_ch[..n].copy_from_slice(&src_ch[..n]);
             }
         }
         self.handle_command(&AudioCommand::SequencerSelectPattern {
@@ -1109,5 +1135,97 @@ mod tests {
         let snap2 = e2.snapshot_project();
         assert!((snap2.bpm - 132.0).abs() < 0.01);
         assert_eq!(snap.patterns.len(), snap2.patterns.len());
+    }
+
+    #[test]
+    fn apply_project_handles_mismatched_lengths_without_panic() {
+        let mut e = MasterEngine::new(8000.0);
+        e.handle_command(&C::SequencerStep {
+            channel: 0,
+            step: 0,
+            active: true,
+            velocity: 100,
+            note: 60,
+            probability: 1.0,
+        });
+        let mut p = Project::default();
+        let step = StepData {
+            active: true,
+            micro_shift: -12,
+            ..StepData::default()
+        };
+        p.patterns = vec![vec![vec![step; 3]; 2]];
+        p.channel_sources = vec![ChannelSource::SamplerPad(3)];
+        p.bpm = 150.0;
+        e.apply_project(&p);
+        let snap = e.snapshot_project();
+        assert_eq!(snap.patterns[0][0].len(), 64);
+        assert_eq!(snap.patterns[0][0][0], step);
+        assert_eq!(snap.patterns[0][0][3], StepData::default());
+        assert_eq!(snap.channel_sources[0], ChannelSource::SamplerPad(3));
+        assert_eq!(snap.channel_sources[1], ChannelSource::Synth);
+        // Rows beyond the project's 2 channels are reset to defaults.
+        assert!(snap.patterns[0][2].iter().all(|s| !s.active));
+    }
+
+    #[test]
+    fn load_sample_odd_length_is_safe() {
+        let mut e = MasterEngine::new(44100.0);
+        e.handle_command(&C::LoadSample {
+            pad: 0,
+            data: Arc::new(vec![0.5f32; 101]),
+            name: "odd".into(),
+            choke_group: 0,
+        });
+        e.handle_command(&C::TriggerPad {
+            pad: 0,
+            velocity: 100,
+        });
+        let out = render(&mut e, 512);
+        assert!(finite(&out) && peak(&out) > 0.0);
+    }
+
+    #[test]
+    fn arm_resample_replaces_shared_capture_and_finishes() {
+        let mut e = MasterEngine::new(8000.0);
+        let shared = e.resample.capture.clone();
+        e.handle_command(&C::ArmResample { pad: 0, bars: 1.0 / 16.0 });
+        // Old Arc stays valid and untouched; engine captured into a fresh unique buffer.
+        assert!(shared.is_empty());
+        let out = render(&mut e, 2000);
+        assert!(finite(&out));
+        let pad = e.pad_buffer(0).expect("pad buffer");
+        assert!(!pad.is_empty());
+        assert_eq!(e.telemetry().resampling_pad, -1);
+    }
+
+    #[test]
+    fn set_swing_and_gain_are_clamped() {
+        let mut e = MasterEngine::new(8000.0);
+        e.handle_command(&C::SetSwing { value: 5.0 });
+        e.handle_command(&C::SetMasterGain { value: 99.0 });
+        let t = e.telemetry();
+        assert!((t.params[pidx(P::Swing)] - 0.75).abs() < 1e-6);
+        assert!((t.params[pidx(P::MasterGain)] - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sequencer_stop_releases_pending_gates() {
+        let mut e = MasterEngine::new(8000.0);
+        e.handle_command(&C::SetTempo { bpm: 240.0 });
+        e.handle_command(&C::SequencerToggle { enabled: true });
+        e.handle_command(&C::SequencerStep {
+            channel: 0,
+            step: 0,
+            active: true,
+            velocity: 127,
+            note: 69,
+            probability: 1.0,
+        });
+        e.handle_command(&C::SetPlaying { playing: true });
+        let _ = render(&mut e, 200);
+        e.handle_command(&C::SetPlaying { playing: false });
+        let _ = render(&mut e, 4000);
+        assert_eq!(e.telemetry().active_notes_len, 0);
     }
 }
