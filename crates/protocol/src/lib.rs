@@ -287,6 +287,10 @@ mod arr45 {
                         .next_element()?
                         .ok_or_else(|| de::Error::invalid_length(i, &self))?;
                 }
+                // Reject oversized arrays instead of silently truncating them.
+                if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                    return Err(de::Error::invalid_length(46, &self));
+                }
                 Ok(out)
             }
         }
@@ -406,5 +410,31 @@ mod telemetry_tests {
         let back: TelemetryFrame = serde_json::from_value(j).unwrap();
         assert_eq!(back.params, params);
         assert_eq!(back.seq_steps, f.seq_steps);
+    }
+}
+
+#[cfg(test)]
+mod arr45_tests {
+    use super::*;
+
+    #[derive(Debug, Deserialize)]
+    struct Holder {
+        #[serde(with = "arr45")]
+        params: [f32; 45],
+    }
+
+    #[test]
+    fn rejects_short_and_trailing_arrays() {
+        let short = serde_json::json!({ "params": vec![0.0f32; 44] });
+        assert!(serde_json::from_value::<Holder>(short).is_err());
+
+        let mut trailing = vec![0.0f32; 45];
+        trailing.push(1.0);
+        let long = serde_json::json!({ "params": trailing });
+        assert!(serde_json::from_value::<Holder>(long).is_err());
+
+        let ok = serde_json::json!({ "params": vec![0.0f32; 45] });
+        let h = serde_json::from_value::<Holder>(ok).expect("45 values decode");
+        assert_eq!(h.params.len(), 45);
     }
 }
