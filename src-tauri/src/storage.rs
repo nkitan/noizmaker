@@ -78,8 +78,8 @@ pub fn resample(input: &[f32], from_sr: f32, to_sr: f32) -> Vec<f32> {
     if (from_sr - to_sr).abs() < 0.5 {
         return input[..in_frames * 2].to_vec();
     }
-    let out_frames = (((in_frames as f64) * (to_sr as f64) / (from_sr as f64)).floor() as usize)
-        .max(1);
+    let out_frames =
+        (((in_frames as f64) * (to_sr as f64) / (from_sr as f64)).floor() as usize).max(1);
     let mut out = Vec::with_capacity(out_frames * 2);
     for i in 0..out_frames {
         let pos = i as f32 * from_sr / to_sr;

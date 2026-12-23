@@ -865,9 +865,11 @@ impl MasterEngine {
             .iter()
             .map(|id| (*id, self.target[pidx(*id)]))
             .collect();
+        // Project format and UI own 8 channels x 8 patterns x 64 steps;
+        // engine rows beyond 8 are internal headroom and not serialized.
         let patterns: Vec<Vec<Vec<StepData>>> = (0..8)
             .map(|pat| {
-                (0..16)
+                (0..8)
                     .map(|ch| self.seq.patterns[pat][ch].to_vec())
                     .collect()
             })
@@ -882,7 +884,7 @@ impl MasterEngine {
             pattern_length: self.seq.length,
             active_pattern: self.seq.active_pattern,
             patterns,
-            channel_sources: self.seq.sources.to_vec(),
+            channel_sources: self.seq.sources[..8].to_vec(),
             sample_names: (0..16).map(|i| self.sampler.pads[i].name.clone()).collect(),
         }
     }
@@ -1210,6 +1212,19 @@ mod tests {
         let t = e.telemetry();
         assert!((t.params[pidx(P::Swing)] - 0.75).abs() < 1e-6);
         assert!((t.params[pidx(P::MasterGain)] - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn snapshot_matches_project_shape() {
+        let e = MasterEngine::new(8000.0);
+        let snap = e.snapshot_project();
+        assert_eq!(snap.patterns.len(), 8);
+        assert!(snap.patterns.iter().all(|p| p.len() == 8));
+        assert_eq!(snap.channel_sources.len(), 8);
+        assert_eq!(snap.sample_names.len(), 16);
+        let default = Project::default();
+        assert_eq!(snap.patterns.len(), default.patterns.len());
+        assert_eq!(snap.channel_sources.len(), default.channel_sources.len());
     }
 
     #[test]
