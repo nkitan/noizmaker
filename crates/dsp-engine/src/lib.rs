@@ -1189,7 +1189,10 @@ mod tests {
     fn arm_resample_replaces_shared_capture_and_finishes() {
         let mut e = MasterEngine::new(8000.0);
         let shared = e.resample.capture.clone();
-        e.handle_command(&C::ArmResample { pad: 0, bars: 1.0 / 16.0 });
+        e.handle_command(&C::ArmResample {
+            pad: 0,
+            bars: 1.0 / 16.0,
+        });
         // Old Arc stays valid and untouched; engine captured into a fresh unique buffer.
         assert!(shared.is_empty());
         let out = render(&mut e, 2000);

@@ -394,7 +394,10 @@ mod tests {
         let v = s.voices[0];
         assert_eq!(v.note, 72);
         assert!(v.freq_tgt > first_freq * 1.9);
-        assert!((v.freq - first_freq).abs() < 1e-3, "glide starts from old freq");
+        assert!(
+            (v.freq - first_freq).abs() < 1e-3,
+            "glide starts from old freq"
+        );
         assert!((v.ph1 - phase).abs() < 1e-6, "retrigger keeps phase");
     }
 
