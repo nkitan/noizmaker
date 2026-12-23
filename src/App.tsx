@@ -28,6 +28,7 @@ function useKeyboard() {
       if ((e.ctrlKey || e.metaKey) && e.code === "KeyS") { e.preventDefault(); void s.saveProject(); return; }
       if (e.code === "KeyZ" && !e.repeat) s.setOctave(s.octave - 1);
       if (e.code === "KeyX" && !e.repeat) s.setOctave(s.octave + 1);
+      if (e.code === "KeyR" && !e.repeat) { const next = !s.recording; if (next && !s.seqEnabled) s.toggleSeq(true); s.setRecording(next); return; }
       if (e.code === "ArrowLeft") { e.preventDefault(); s.selectPattern((s.activePattern + 7) % 8); return; }
       if (e.code === "ArrowRight") { e.preventDefault(); s.selectPattern((s.activePattern + 1) % 8); return; }
       const pad = /^Digit([1-8])$/.exec(e.code);
@@ -46,7 +47,7 @@ function useKeyboard() {
 
 function ShortcutsCard() {
   const rows: Array<[string, string]> = [
-    ["Space", "Play / stop"], ["A W S E D F…", "Piano (C current octave)"], ["Z / X", "Octave − / +"],
+    ["Space", "Play / stop"], ["R", "Arm live sequencer recording"], ["A W S E D F…", "Piano (C current octave)"], ["Z / X", "Octave − / +"],
     ["1 – 8", "Trigger pads 1–8"], ["← / →", "Prev / next pattern"], ["Ctrl+S", "Save project (demo download)"],
     ["Shift + knob", "Fine adjust"], ["Dbl-click knob", "Reset to default"], ["Shift / right-click pad", "Arm resample (1 bar)"],
   ];

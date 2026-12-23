@@ -175,8 +175,11 @@ pub fn param_range(param: ParamId) -> (f32, f32) {
     use ParamId::*;
     match param {
         SamplePitch => (-12.0, 12.0),
-        SamplePan => (-1.0, 1.0),
-        SampleRelease | AmpDecay => (0.0, 2.0),
+        SampleFineCents => (-100.0, 100.0),
+        SamplePan | SynthPan => (-1.0, 1.0),
+        SampleRelease | AmpDecay | SampleDecay => (0.0, 2.0),
+        UnisonVoices => (1.0, 7.0),
+        FmRatio => (0.25, 8.0),
         _ => (0.0, 1.0),
     }
 }
@@ -226,6 +229,7 @@ pub struct TransportState {
     pub selected_pad: usize,
     pub playing: bool,
     pub seq_enabled: bool,
+    pub recording: bool,
     pub pattern: usize,
     pub channel: usize,
 }
@@ -242,6 +246,7 @@ pub fn translate_transport(
         selected_pad,
         playing,
         seq_enabled,
+        recording,
         pattern,
         channel,
     } = state;
@@ -258,6 +263,10 @@ pub fn translate_transport(
                 AudioCommand::Looper {
                     track: 0,
                     action: LooperAction::ArmRecord,
+                }
+            } else if mode == PadMode::Sequencer {
+                AudioCommand::SetRecording {
+                    recording: !recording,
                 }
             } else {
                 AudioCommand::ArmResample {
@@ -474,16 +483,16 @@ const ENCODER_TABLES: [[ParamId; 8]; 3] = [
         ParamId::Swing,
         ParamId::SynthLevel,
     ],
-    // Sampler
+    // Sampler (per selected pad, full modern voice controls)
     [
         ParamId::SampleStart,
         ParamId::SampleEnd,
         ParamId::SamplePitch,
-        ParamId::FilterCutoff,
+        ParamId::SampleFilterCutoff,
         ParamId::SampleAttack,
         ParamId::SampleRelease,
-        ParamId::SamplePan,
-        ParamId::SampleGain,
+        ParamId::SampleLoopStart,
+        ParamId::SampleLoopEnd,
     ],
     // Sequencer
     [
@@ -541,9 +550,11 @@ pub fn scan_ports() -> Vec<String> {
 struct Shared {
     mode: AtomicU8,
     shift: AtomicBool,
+    selected_pad: AtomicUsize,
     selected_channel: AtomicUsize,
     playing: AtomicBool,
     seq_enabled: AtomicBool,
+    recording: AtomicBool,
     pattern: AtomicUsize,
     pad_layout: AtomicU8,
     /// Connection instant: the device emits a burst of state-sync messages
@@ -559,9 +570,11 @@ impl Shared {
         Self {
             mode: AtomicU8::new(0),
             shift: AtomicBool::new(false),
+            selected_pad: AtomicUsize::new(0),
             selected_channel: AtomicUsize::new(0),
             playing: AtomicBool::new(false),
             seq_enabled: AtomicBool::new(true),
+            recording: AtomicBool::new(false),
             pattern: AtomicUsize::new(0),
             pad_layout: AtomicU8::new(PAD_LAYOUT_DAW),
             born: Mutex::new(std::time::Instant::now()),
@@ -765,6 +778,7 @@ fn handle_daw(tx: &std::sync::mpsc::Sender<AudioCommand>, shared: &Shared, msg: 
                         // Selecting the pad in the engine keeps UI selection,
                         // sample-param edits and resample targeting in sync.
                         if mode == PadMode::Sampler && !shift {
+                            shared.selected_pad.store(pad, Ordering::Relaxed);
                             push(tx, AudioCommand::SelectPad { pad });
                         }
                         if let Some(cmd) = translate_pad_shifted(mode, pad, vel, selch, shift) {
@@ -832,9 +846,10 @@ fn handle_daw(tx: &std::sync::mpsc::Sender<AudioCommand>, shared: &Shared, msg: 
                     shift,
                     mode,
                     TransportState {
-                        selected_pad: shared.selected_channel.load(Ordering::Relaxed),
+                        selected_pad: shared.selected_pad.load(Ordering::Relaxed),
                         playing: shared.playing.load(Ordering::Relaxed),
                         seq_enabled: shared.seq_enabled.load(Ordering::Relaxed),
+                        recording: shared.recording.load(Ordering::Relaxed),
                         pattern: shared.pattern.load(Ordering::Relaxed),
                         channel: shared.selected_channel.load(Ordering::Relaxed),
                     },
@@ -849,6 +864,9 @@ fn handle_daw(tx: &std::sync::mpsc::Sender<AudioCommand>, shared: &Shared, msg: 
                     }
                     AudioCommand::SequencerToggle { enabled } => {
                         shared.seq_enabled.store(*enabled, Ordering::Relaxed)
+                    }
+                    AudioCommand::SetRecording { recording } => {
+                        shared.recording.store(*recording, Ordering::Relaxed)
                     }
                     AudioCommand::SequencerSelectPattern { pattern } => {
                         shared.pattern.store(*pattern, Ordering::Relaxed);
@@ -1051,6 +1069,12 @@ impl Launchkey {
     pub fn set_seq_enabled(&self, v: bool) {
         self.shared.seq_enabled.store(v, Ordering::Relaxed);
     }
+    pub fn set_recording_state(&self, v: bool) {
+        self.shared.recording.store(v, Ordering::Relaxed);
+    }
+    pub fn recording(&self) -> bool {
+        self.shared.recording.load(Ordering::Relaxed)
+    }
     pub fn pad_layout(&self) -> u8 {
         self.shared.pad_layout.load(Ordering::Relaxed)
     }
@@ -1068,6 +1092,11 @@ impl Launchkey {
     }
     pub fn set_selected_channel(&mut self, ch: usize) {
         self.shared.selected_channel.store(ch, Ordering::Relaxed);
+    }
+    pub fn set_selected_pad(&mut self, pad: usize) {
+        self.shared
+            .selected_pad
+            .store(pad.min(15), Ordering::Relaxed);
     }
     pub fn sync_step_mirror(&self, step: usize, active: bool) {
         sync_step_mirror(step, active);
@@ -1284,6 +1313,7 @@ mod tests {
                     selected_pad: pad,
                     playing,
                     seq_enabled: seq,
+                    recording: false,
                     pattern: pat,
                     channel: chn,
                 },
@@ -1413,6 +1443,47 @@ mod tests {
         handle_daw(&tx, &shared, &[0x80, 0x65, 0]);
         let cmds: Vec<AudioCommand> = rx.try_iter().collect();
         assert!(matches!(cmds[0], AudioCommand::ReleasePad { pad: 5 }));
+    }
+
+    #[test]
+    fn sequencer_record_button_toggles_live_recording() {
+        let tr = |rec, mode| {
+            translate_transport(
+                CC_RECORD,
+                127,
+                false,
+                mode,
+                TransportState {
+                    selected_pad: 0,
+                    playing: true,
+                    seq_enabled: true,
+                    recording: rec,
+                    pattern: 0,
+                    channel: 0,
+                },
+            )
+        };
+        assert!(matches!(
+            tr(false, PadMode::Sequencer),
+            Some(AudioCommand::SetRecording { recording: true })
+        ));
+        assert!(matches!(
+            tr(true, PadMode::Sequencer),
+            Some(AudioCommand::SetRecording { recording: false })
+        ));
+        // Sampler keeps existing resample semantics.
+        assert!(matches!(
+            tr(false, PadMode::Sampler),
+            Some(AudioCommand::ArmResample { .. })
+        ));
+    }
+
+    #[test]
+    fn new_param_ranges_cover_extended_controls() {
+        assert_eq!(param_range(ParamId::SampleFineCents), (-100.0, 100.0));
+        assert_eq!(param_range(ParamId::UnisonVoices), (1.0, 7.0));
+        assert_eq!(param_range(ParamId::FmRatio), (0.25, 8.0));
+        assert_eq!(param_range(ParamId::SampleLoopStart), (0.0, 1.0));
     }
 
     #[test]

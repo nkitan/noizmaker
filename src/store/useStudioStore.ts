@@ -6,9 +6,9 @@ import { clamp } from "../lib/utils";
 export type ParamId = string;
 export type ParamDef = { id: string; label: string; min: number; max: number; def: number; group: string; unit?: string; step?: number };
 export const PARAM_DEFS: ParamDef[] = [
-  { id: "osc1_wave", label: "Wave", min: 0, max: 3, def: 0, group: "OSC 1", step: 1 },
+  { id: "osc1_wave", label: "Wave", min: 0, max: 4, def: 0, group: "OSC 1", step: 1 },
   { id: "osc1_level", label: "Level", min: 0, max: 1, def: .8, group: "OSC 1" },
-  { id: "osc2_wave", label: "Wave", min: 0, max: 3, def: 1, group: "OSC 2", step: 1 },
+  { id: "osc2_wave", label: "Wave", min: 0, max: 4, def: 1, group: "OSC 2", step: 1 },
   { id: "osc2_level", label: "Level", min: 0, max: 1, def: .45, group: "OSC 2" },
   { id: "osc2_detune_cents", label: "Detune", min: -100, max: 100, def: 7, group: "OSC 2", unit: "¢" },
   { id: "sub_level", label: "Sub", min: 0, max: 1, def: .25, group: "OSC" },
@@ -47,24 +47,50 @@ export const PARAM_DEFS: ParamDef[] = [
   { id: "sample_release", label: "Release", min: 0, max: 2, def: .1, group: "SAMPLE", unit: "s" },
   { id: "sample_pan", label: "Pan", min: -1, max: 1, def: 0, group: "SAMPLE" },
   { id: "sample_gain", label: "Gain", min: 0, max: 1, def: .9, group: "SAMPLE" },
-  { id: "sample_mode", label: "Mode", min: 0, max: 3, def: 0, group: "SAMPLE", step: 1 },
+  { id: "sample_mode", label: "Mode", min: 0, max: 4, def: 0, group: "SAMPLE", step: 1 },
   { id: "swing", label: "Swing", min: 0, max: 1, def: 0, group: "GLOBAL" },
   { id: "master_gain", label: "Master", min: 0, max: 1, def: .8, group: "GLOBAL" },
   { id: "tempo", label: "Tempo", min: 40, max: 240, def: 122, group: "GLOBAL", step: 1 },
+  // Extended synth model / voicing / modulation — order MUST mirror protocol::ParamId::all().
+  { id: "synth_engine", label: "Model", min: 0, max: 9, def: 0, group: "ENGINE", step: 1 },
+  { id: "unison_voices", label: "Unison", min: 1, max: 7, def: 1, group: "OSC", step: 1 },
+  { id: "unison_detune", label: "Uni Detune", min: 0, max: 1, def: .15, group: "OSC" },
+  { id: "unison_width", label: "Uni Width", min: 0, max: 1, def: .6, group: "OSC" },
+  { id: "osc1_pulse_width", label: "Pulse W", min: .05, max: .95, def: .5, group: "OSC 1" },
+  { id: "osc1_shape", label: "Shape", min: 0, max: 1, def: .5, group: "OSC 1" },
+  { id: "fm_amount", label: "FM Amt", min: 0, max: 1, def: 0, group: "FM" },
+  { id: "fm_ratio", label: "FM Ratio", min: .25, max: 8, def: 2, group: "FM" },
+  { id: "filter_type", label: "Type", min: 0, max: 4, def: 0, group: "FILTER", step: 1 },
+  { id: "lfo1_pitch", label: "→ Pitch", min: 0, max: 1, def: 0, group: "LFO 1" },
+  { id: "lfo2_pitch", label: "→ Pitch", min: 0, max: 1, def: 0, group: "LFO 2" },
+  { id: "vel_sens", label: "Vel Sens", min: 0, max: 1, def: .8, group: "AMP ENV" },
+  // Extended sampler (per selected pad) — order MUST mirror protocol::ParamId::all().
+  { id: "sample_decay", label: "Decay", min: 0, max: 2, def: .1, group: "SAMPLE", unit: "s" },
+  { id: "sample_sustain", label: "Sustain", min: 0, max: 1, def: 1, group: "SAMPLE" },
+  { id: "sample_filter_cutoff", label: "Filter", min: 0, max: 1, def: 1, group: "SAMPLE" },
+  { id: "sample_filter_reso", label: "Reso", min: 0, max: 1, def: 0, group: "SAMPLE" },
+  { id: "sample_loop_start", label: "Loop Start", min: 0, max: 1, def: 0, group: "SAMPLE" },
+  { id: "sample_loop_end", label: "Loop End", min: 0, max: 1, def: 1, group: "SAMPLE" },
+  { id: "sample_crossfade", label: "X-Fade", min: 0, max: 1, def: .05, group: "SAMPLE" },
+  { id: "sample_fine_cents", label: "Fine", min: -100, max: 100, def: 0, group: "SAMPLE", unit: "ct" },
+  { id: "sample_vel_sens", label: "Vel Sens", min: 0, max: 1, def: 1, group: "SAMPLE" },
+  { id: "sample_choke_group", label: "Choke", min: 0, max: 15, def: 0, group: "SAMPLE", step: 1 },
 ];
+export const SAMPLE_PARAM_IDS = ["sample_start","sample_end","sample_pitch","sample_attack","sample_decay","sample_sustain","sample_release","sample_pan","sample_gain","sample_mode","sample_filter_cutoff","sample_filter_reso","sample_loop_start","sample_loop_end","sample_crossfade","sample_fine_cents","sample_vel_sens","sample_choke_group"];
 export const paramDef = (id: string) => PARAM_DEFS.find(p => p.id === id)!;
 
-export type Step = { active: boolean; velocity: number; note: number; probability: number; micro_shift: number };
+export type Step = { active: boolean; velocity: number; note: number; probability: number; micro_shift: number; ratchet: number; gate: number; accent: boolean };
 export type Channel = { name: string; source: string; muted: boolean; steps: Step[] };
 export type Pad = { name: string; loaded: boolean; color: string; sampleParams?: Record<string, number> };
 export type Mode = "looper" | "sampler" | "sequencer";
 
-const mkSteps = (): Step[] => Array.from({ length: 64 }, () => ({ active: false, velocity: 100, note: 60, probability: 1, micro_shift: 0 }));
+export const mkStep = (): Step => ({ active: false, velocity: 100, note: 60, probability: 1, micro_shift: 0, ratchet: 1, gate: 1, accent: false });
+const mkSteps = (): Step[] => Array.from({ length: 64 }, mkStep);
 function presetPattern(): Channel[] {
   const names = ["Synth Lead", "Kick", "Snare", "Hat", "Chord Pad", "Perc", "Bass Synth", "Pluck"];
   const sources = ["synth", "pad:0", "pad:1", "pad:2", "pad:11", "pad:5", "synth", "pad:14"];
   const chans: Channel[] = names.map((name, i) => ({ name, source: sources[i], muted: false, steps: mkSteps() }));
-  const set = (c: number, s: number, note = 60, vel = 100) => { chans[c].steps[s] = { active: true, velocity: vel, note, probability: 1, micro_shift: 0 }; };
+  const set = (c: number, s: number, note = 60, vel = 100) => { chans[c].steps[s] = { ...mkStep(), active: true, velocity: vel, note }; };
   [0, 4, 8, 12].forEach(s => set(1, s, 36, 115)); [4, 12].forEach(s => set(2, s, 38, 105));
   for (let s = 0; s < 16; s += 2) set(3, s, 42, s % 4 === 0 ? 90 : 55);
   [0, 3, 6, 8, 11, 14].forEach((s, i) => set(0, s, [60, 63, 67, 70, 67, 63][i], 95));
@@ -81,6 +107,7 @@ type State = {
   pads: Pad[]; padPeaks: number[][][]; selectedPad: number; metroOn: boolean;
   looperTracks: Array<{ state: string; phase: number }>;
   patterns: Channel[][]; activePattern: number; selectedChannel: number; seqEnabled: boolean; seqLength: number;
+  recording: boolean; channelMuted: boolean[]; channelSolo: boolean[];
   selectedStep: { channel: number; step: number } | null;
   telemetry: Telemetry; hardware: HardwareStatus; audioSettings: AudioSettings; settingsOpen: boolean;
   octave: number; activeNotes: number[]; projectName: string; saveMsg: string;
@@ -92,6 +119,7 @@ type State = {
   looperAction: (track: number, action: string) => void;
   toggleSeq: (on?: boolean) => void; setSeqLength: (n: number) => void; selectPattern: (p: number) => void; selectChannel: (c: number) => void;
   setChannelSource: (c: number, src: string) => void; setStep: (c: number, s: number, patch: Partial<Step>) => void; clearPattern: () => void;
+  setRecording: (r: boolean) => void; setChannelMute: (c: number, muted: boolean) => void; setChannelSolo: (c: number, solo: boolean) => void;
   setHardware: (h: HardwareStatus) => void; setAudioSettings: (s: Partial<AudioSettings>) => Promise<void>; refreshAudioSettings: () => Promise<void>;
   setOctave: (o: number) => void; setSettingsOpen: (o: boolean) => void; saveProject: (path?: string) => Promise<void>; openProjectDemo: () => void; openProject: (path?: string) => Promise<void>; panic: () => void;
   showMessage: (msg: string, ms?: number) => void;
@@ -113,7 +141,28 @@ export const useStudio = create<State>((set, get) => {
       const d = PARAM_DEFS.find(x => x.id === k);
       if (d && Number.isFinite(v)) known[k] = clamp(v, d.min, d.max);
     }
-    const patterns = (n.patterns as Channel[][] | undefined) ?? get().patterns;
+    const patternsRaw = (n.patterns as Channel[][] | undefined) ?? get().patterns;
+    const patterns = patternsRaw.map(pat => pat.map(ch => ({
+      ...ch,
+      muted: Boolean(ch.muted),
+      steps: Array.from({ length: 64 }, (_, si) => {
+        const st = ch.steps?.[si];
+        return {
+          active: Boolean(st?.active), velocity: Number.isFinite(st?.velocity) ? clamp(Math.round(st!.velocity), 0, 127) : 100,
+          note: Number.isFinite(st?.note) ? clamp(Math.round(st!.note), 0, 127) : 60,
+          probability: Number.isFinite(st?.probability) ? clamp(st!.probability, 0, 1) : 1,
+          micro_shift: Number.isFinite(st?.micro_shift) ? clamp(Math.round(st!.micro_shift), -128, 127) : 0,
+          ratchet: Number.isFinite(st?.ratchet) ? clamp(Math.round(st!.ratchet), 1, 4) : 1,
+          gate: Number.isFinite(st?.gate) ? clamp(st!.gate, 0.1, 2) : 1,
+          accent: Boolean(st?.accent),
+        };
+      }),
+    })));
+    const rawMuted = Array.isArray(n.channelMuted) ? n.channelMuted as boolean[] : get().channelMuted;
+    const rawSolo = Array.isArray(n.channelSolo) ? n.channelSolo as boolean[] : get().channelSolo;
+    const channelMuted = Array.from({ length: 8 }, (_, i) => Boolean(rawMuted[i]));
+    const channelSolo = Array.from({ length: 8 }, (_, i) => Boolean(rawSolo[i]));
+    const rawPadParams = Array.isArray(n.padParams) ? n.padParams as Record<string, number>[] : [];
     const sampleNames = (n.sampleNames as string[] | undefined) ?? Array.from({ length: 16 }, () => "");
     const bpm = typeof n.bpm === "number" ? clamp(n.bpm, 40, 240) : get().bpm;
     set(s => ({
@@ -126,12 +175,23 @@ export const useStudio = create<State>((set, get) => {
       selectedChannel: clamp(s.selectedChannel, 0, 7),
       selectedStep: null,
       patterns,
+      channelMuted,
+      channelSolo,
+      recording: false,
       params: { ...s.params, ...known, tempo: bpm },
       pads: s.pads.map((pad, i) => {
         const nm = sampleNames[i] ?? "";
+        const rawSp = rawPadParams[i];
+        const sampleParams = rawSp && Object.keys(rawSp).length
+          ? Object.fromEntries(SAMPLE_PARAM_IDS.map(id => {
+            const d = paramDef(id);
+            const v = rawSp[id];
+            return [id, typeof v === "number" && Number.isFinite(v) ? clamp(v, d.min, d.max) : d.def];
+          }))
+          : undefined;
         return nm
-          ? { ...pad, loaded: true, name: nm.replace(/\.[^.]+$/, "") || PAD_NAMES[i], sampleParams: undefined }
-          : { ...pad, loaded: false, name: PAD_NAMES[i], sampleParams: undefined };
+          ? { ...pad, loaded: true, name: nm.replace(/\.[^.]+$/, "") || PAD_NAMES[i], sampleParams }
+          : { ...pad, loaded: false, name: PAD_NAMES[i], sampleParams };
       }),
       padPeaks: Array.from({ length: 16 }, () => []),
       projectName: (typeof n.name === "string" && n.name) ? `${n.name} — Launchloop Studio` : s.projectName,
@@ -148,6 +208,13 @@ export const useStudio = create<State>((set, get) => {
         return { padPeaks: pp };
       })).catch(() => undefined);
     });
+    if (!isTauri()) {
+      for (let i = 0; i < 8; i++) {
+        void sendCommand({ type: "sequencerChannelMute", channel: i, muted: channelMuted[i] });
+        void sendCommand({ type: "sequencerChannelSolo", channel: i, solo: channelSolo[i] });
+      }
+      void sendCommand({ type: "setRecording", recording: false });
+    }
     showMsg(`Opened ${label}`);
   };
   return {
@@ -156,6 +223,7 @@ export const useStudio = create<State>((set, get) => {
     padPeaks: Array.from({ length: 16 }, (_, i) => i < 4 ? fakePeaks(i + 1) : []), selectedPad: 0, metroOn: false,
     looperTracks: Array.from({ length: 8 }, () => ({ state: "empty", phase: 0 })),
     patterns: mkPatterns(), activePattern: 0, selectedChannel: 0, seqEnabled: true, seqLength: 16, selectedStep: null,
+    recording: false, channelMuted: Array(8).fill(false), channelSolo: Array(8).fill(false),
     telemetry: { playing: false, bpm: 122, bar: 1, beat: 0, step16: 0, rmsL: 0, rmsR: 0, peakL: 0, peakR: 0, cpu: 0, voices: 0, looperStates: Array(8).fill("empty"), looperPhase: Array(8).fill(0), currentStep: -1, resamplingPad: -1, selectedPad: 0 },
     hardware: { connected: false, name: "Launchkey MK4", mode: "—", demo: !isTauri() }, audioSettings: { deviceId: "default", deviceName: "System Default", sampleRate: 48000, bufferSize: 256, inputDevice: "default", devices: ["System Default", "USB Audio Interface", "Launchkey MK4"], inputDevices: ["System Default", "USB Audio Interface"] },
     settingsOpen: false, octave: 4, activeNotes: [], projectName: "Untitled — Launchloop Studio", saveMsg: "",
@@ -174,6 +242,7 @@ export const useStudio = create<State>((set, get) => {
             looperTracks: safeStates.map((st, i) => ({ state: st, phase: safePhases[i] })),
             playing: t.playing,
           };
+          if (typeof t.recording === "boolean") patch.recording = t.recording;
           if (Number.isFinite(t.bpm) && t.bpm > 0) patch.bpm = Math.round(clamp(t.bpm, 40, 240));
           // Hardware/UI mirroring (desktop telemetry only; demo leaves these undefined)
           if (t.params) {
@@ -222,6 +291,8 @@ export const useStudio = create<State>((set, get) => {
             swing: s.swing,
             playing: s.playing,
             channels: pattern.map(c => ({ source: c.source, steps: c.steps })),
+            channelMuted: s.channelMuted,
+            channelSolo: s.channelSolo,
           };
         },
         onPadPeaks: (pad, peaks, name) => set(st => {
@@ -273,11 +344,7 @@ export const useStudio = create<State>((set, get) => {
       if (prev) {
         pads[s.selectedPad] = {
           ...prev,
-          sampleParams: {
-            sample_start: s.params.sample_start, sample_end: s.params.sample_end, sample_pitch: s.params.sample_pitch,
-            sample_attack: s.params.sample_attack, sample_release: s.params.sample_release, sample_pan: s.params.sample_pan,
-            sample_gain: s.params.sample_gain, sample_mode: s.params.sample_mode,
-          },
+          sampleParams: Object.fromEntries(SAMPLE_PARAM_IDS.map(id => [id, s.params[id] ?? paramDef(id).def])),
         };
         set({ pads });
       }
@@ -293,6 +360,16 @@ export const useStudio = create<State>((set, get) => {
       if (st.selectedPad !== i) st.selectPad(i);
       const velocity = Number.isFinite(vel) ? clamp(Math.round(vel), 0, 127) : 100;
       void sendCommand({ type: "triggerPad", pad: i, velocity });
+      if (!isTauri() && st.recording && st.playing) {
+        const step = Math.max(0, Math.min(63, st.telemetry.currentStep >= 0 ? st.telemetry.currentStep : 0));
+        const pat = st.patterns[st.activePattern] ?? [];
+        let ch = pat.findIndex(c => c.source === `pad:${i}`);
+        if (ch < 0) ch = Math.min(7, st.selectedChannel);
+        if (ch >= 0) {
+          if (pat[ch] && pat[ch].source !== `pad:${i}`) get().setChannelSource(ch, `pad:${i}`);
+          get().setStep(ch, step, { active: true, velocity, note: 60 });
+        }
+      }
     },
     releasePad: i => {
       if (!Number.isInteger(i) || i < 0 || i >= 16) return;
@@ -361,6 +438,14 @@ export const useStudio = create<State>((set, get) => {
       const velocity = Number.isFinite(vel) ? clamp(Math.round(vel), 0, 127) : 100;
       set(s => ({ activeNotes: s.activeNotes.includes(note) ? s.activeNotes : [...s.activeNotes, note] }));
       void sendCommand({ type: "noteOn", channel: 0, note, velocity });
+      if (!isTauri()) {
+        const st = get();
+        if (st.recording && st.playing) {
+          const step = Math.max(0, Math.min(63, st.telemetry.currentStep >= 0 ? st.telemetry.currentStep : 0));
+          const ch = Math.min(7, st.selectedChannel);
+          get().setStep(ch, step, { active: true, velocity, note });
+        }
+      }
     },
     noteOff: note => {
       if (!Number.isInteger(note) || note < 0 || note > 127) return;
@@ -416,6 +501,9 @@ export const useStudio = create<State>((set, get) => {
       if (patch.note !== undefined && Number.isFinite(patch.note)) safePatch.note = clamp(Math.round(patch.note), 0, 127);
       if (patch.probability !== undefined && Number.isFinite(patch.probability)) safePatch.probability = clamp(patch.probability, 0, 1);
       if (patch.micro_shift !== undefined && Number.isFinite(patch.micro_shift)) safePatch.micro_shift = clamp(Math.round(patch.micro_shift), -128, 127);
+      if (patch.ratchet !== undefined && Number.isFinite(patch.ratchet)) safePatch.ratchet = clamp(Math.round(patch.ratchet), 1, 4);
+      if (patch.gate !== undefined && Number.isFinite(patch.gate)) safePatch.gate = clamp(patch.gate, 0.1, 2);
+      if (typeof patch.accent === "boolean") safePatch.accent = patch.accent;
       const activePattern = clamp(Math.round(get().activePattern), 0, 7);
       set(s => {
         const patterns = s.patterns.map((pat, pi) => pi !== activePattern ? pat : pat.map((ch, ci) => ci !== c ? ch : {
@@ -427,10 +515,26 @@ export const useStudio = create<State>((set, get) => {
       const st = get().patterns[activePattern]?.[c]?.steps[sIdx];
       if (!st) return;
       void sendCommand({
-        type: "sequencerStep", channel: c, step: sIdx, active: st.active,
+        type: "setSequencerStep", channel: c, step: sIdx, active: st.active,
         velocity: st.velocity, note: st.note, probability: st.probability,
+        microShift: st.micro_shift, ratchet: st.ratchet, gate: st.gate, accent: st.accent,
       });
       void sendCommand({ type: "syncHardwareSeq", channel: c, pattern: activePattern });
+    },
+    setRecording: r => {
+      const v = Boolean(r);
+      set({ recording: v });
+      void sendCommand({ type: "setRecording", recording: v });
+    },
+    setChannelMute: (c, muted) => {
+      if (!Number.isInteger(c) || c < 0 || c >= 8) return;
+      set(s => { const next = [...s.channelMuted]; next[c] = Boolean(muted); return { channelMuted: next }; });
+      void sendCommand({ type: "sequencerChannelMute", channel: c, muted: Boolean(muted) });
+    },
+    setChannelSolo: (c, solo) => {
+      if (!Number.isInteger(c) || c < 0 || c >= 8) return;
+      set(s => { const next = [...s.channelSolo]; next[c] = Boolean(solo); return { channelSolo: next }; });
+      void sendCommand({ type: "sequencerChannelSolo", channel: c, solo: Boolean(solo) });
     },
     clearPattern: () => {
       const p = clamp(Math.round(get().activePattern), 0, 7);
@@ -479,6 +583,12 @@ export const useStudio = create<State>((set, get) => {
         patterns: s.patterns.map(pat => pat.map(ch => ch.steps.map(st => ({ ...st })))),
         channel_sources: (s.patterns[s.activePattern] ?? []).map(ch => ch.source),
         sample_names: s.pads.map(pad => pad.loaded ? pad.name : ""),
+        channel_muted: s.channelMuted,
+        channel_solo: s.channelSolo,
+        pad_params: s.pads.map((pad, i) => {
+          const vals = i === s.selectedPad ? s.params : (pad.sampleParams ?? {});
+          return SAMPLE_PARAM_IDS.map(id => [id, typeof vals[id] === "number" ? vals[id] : paramDef(id).def]);
+        }),
       };
       try {
         if (!isTauri()) {

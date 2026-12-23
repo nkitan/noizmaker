@@ -54,6 +54,7 @@ fn main() {
         }),
         settings: std::sync::Mutex::new(audio_host::AudioSettings::default()),
         telemetry_rx: std::sync::Mutex::new(Some(tel_rx)),
+        last_oled: std::sync::Mutex::new(String::new()),
         shutdown: std::sync::atomic::AtomicBool::new(false),
     };
 
@@ -220,6 +221,52 @@ fn sync_hardware_leds(state: &ipc::AppState, f: &protocol::TelemetryFrame) {
             d.set_playing_state(f.playing);
             d.set_pattern_state(f.seq_active_pattern as usize);
             d.set_selected_channel(f.seq_selected_channel as usize);
+            d.set_selected_pad(f.selected_pad);
+            d.set_recording_state(f.recording);
+            // OLED: only resend when the displayed status changes.
+            let mode_tag = match mode.as_str() {
+                "sampler" => "SMP",
+                "sequencer" => "SEQ",
+                _ => "LPR",
+            };
+            let line1 = format!("NOIZ {}BPM {}", f.bpm.round() as i32, mode_tag);
+            let rec_tag = if f.recording { " REC" } else { "" };
+            let line2 = if mode == "looper" {
+                format!("BAR {} BEAT {}{}", f.bar + 1, f.beat + 1, rec_tag)
+            } else if mode == "sampler" {
+                format!(
+                    "PAD {:02}{}",
+                    f.selected_pad + 1,
+                    if f.resampling_pad >= 0 {
+                        " RESMP"
+                    } else {
+                        rec_tag
+                    }
+                )
+            } else {
+                format!(
+                    "P{:02} CH{:02} ST{:02}{}",
+                    f.seq_active_pattern + 1,
+                    f.seq_selected_channel + 1,
+                    if f.current_step >= 0 {
+                        f.current_step + 1
+                    } else {
+                        0
+                    },
+                    rec_tag
+                )
+            };
+            let oled_sig = format!("{line1}|{line2}");
+            {
+                // Avoid MIDI flooding at telemetry rate; only send on visible change.
+                // Lock is host-side only (never the audio path).
+                if let Ok(mut sig) = state.last_oled.lock() {
+                    if *sig != oled_sig {
+                        let _ = d.set_oled(&[line1.as_str(), line2.as_str()]);
+                        *sig = oled_sig;
+                    }
+                }
+            }
             let mut leds = [midi_mk4::PadLed::off(); 16];
             if mode == "sampler" {
                 for i in 0..16 {
@@ -243,18 +290,35 @@ fn sync_hardware_leds(state: &ipc::AppState, f: &protocol::TelemetryFrame) {
                 return;
             }
             if mode == "sequencer" {
-                // Playhead sweep across the 16 pads; white at the current step.
-                if f.current_step >= 0 {
-                    let cur = (f.current_step % 16) as usize;
-                    for (i, led) in leds.iter_mut().enumerate() {
-                        *led = if i == cur {
-                            midi_mk4::PadLed::solid(midi_mk4::color_index(240, 240, 240))
-                        } else if i % 4 == 0 {
-                            midi_mk4::PadLed::solid(midi_mk4::color_index(60, 60, 90))
+                // Pad bank mirrors the 16 steps of the current page: active
+                // steps amber, beat markers dim blue, playhead bright white,
+                // recording armed red pulse on beat 1.
+                let page_base = if f.current_step >= 0 {
+                    (f.current_step as usize / 16) * 16
+                } else {
+                    0
+                };
+                for (i, led) in leds.iter_mut().enumerate() {
+                    let step = page_base + i;
+                    let bit = step < 64
+                        && f.seq_steps
+                            .get(step / 8)
+                            .map(|b| (b >> (step % 8)) & 1 == 1)
+                            .unwrap_or(false);
+                    let is_cur = f.current_step >= 0 && (f.current_step as usize % 16) == i;
+                    *led = if is_cur {
+                        midi_mk4::PadLed::solid(midi_mk4::color_index(240, 240, 240))
+                    } else if bit {
+                        if f.recording && i == 0 {
+                            midi_mk4::PadLed::pulse(midi_mk4::color_index(255, 60, 40))
                         } else {
-                            midi_mk4::PadLed::off()
-                        };
-                    }
+                            midi_mk4::PadLed::solid(midi_mk4::color_index(255, 150, 30))
+                        }
+                    } else if i % 4 == 0 {
+                        midi_mk4::PadLed::solid(midi_mk4::color_index(50, 60, 110))
+                    } else {
+                        midi_mk4::PadLed::off()
+                    };
                 }
                 let _ = d.set_pad_leds(leds);
                 return;

@@ -290,6 +290,7 @@ export function Launchkey3D() {
         else if (hit.action === "stop") s.setPlaying(false);
         else if (hit.action === "rec") {
           if (s.mode === "looper") s.looperAction(0, "armRecord");
+          else if (s.mode === "sequencer") s.setRecording(!s.recording);
           else s.armResample(s.selectedPad);
         }
       }
@@ -329,7 +330,7 @@ export function Launchkey3D() {
     const drawOled = (now: number) => {
       const s = useStudio.getState();
       const t = s.telemetry;
-      const sig = `${s.bpm}|${t.bar}.${t.beat}|${s.mode}|${s.selectedPad}|${s.selectedChannel}|${t.currentStep}|${s.playing}`;
+      const sig = `${s.bpm}|${t.bar}.${t.beat}|${s.mode}|${s.selectedPad}|${s.selectedChannel}|${t.currentStep}|${s.playing}|${s.recording}`;
       if (sig === oledSig || now - oledLast < 140) return;
       oledLast = now;
       oledSig = sig;
@@ -344,8 +345,8 @@ export function Launchkey3D() {
       c.fillText(`${s.bpm} BPM`, 18, 98);
       c.font = "500 28px ui-monospace, monospace";
       c.fillStyle = "#9fd8a8";
-      c.fillText(`BAR ${t.bar + 1}.${t.beat + 1}  ${s.mode.toUpperCase()}`, 18, 138);
-      c.fillStyle = s.playing ? "#57e389" : "#5a625f";
+      c.fillText(`BAR ${t.bar + 1}.${t.beat + 1}  ${s.mode.toUpperCase()}${s.recording ? " REC" : ""}`, 18, 138);
+      c.fillStyle = s.recording ? "#f87171" : s.playing ? "#57e389" : "#5a625f";
       c.beginPath();
       c.arc(470, 42, 14, 0, Math.PI * 2);
       c.fill();
@@ -412,7 +413,7 @@ export function Launchkey3D() {
       const play = transports[1].material as THREE.MeshStandardMaterial;
       play.emissiveIntensity = s.playing ? 1.4 : 0.08;
       const rec = transports[2].material as THREE.MeshStandardMaterial;
-      rec.emissiveIntensity = s.looperTracks.some(x => x.state === "recording" || x.state === "armed") ? 0.6 + pulse * 1.6 : 0.08;
+      rec.emissiveIntensity = (s.recording || s.looperTracks.some(x => x.state === "recording" || x.state === "armed")) ? 0.6 + pulse * 1.6 : 0.08;
 
       // subtle idle sway when nobody interacts (controls wake it via damping anyway)
       drawOled(nowSec * 1000);

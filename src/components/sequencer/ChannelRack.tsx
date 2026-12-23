@@ -20,6 +20,9 @@ export function ChannelRack() {
   const setStep = useStudio(s => s.setStep); const setSeqLength = useStudio(s => s.setSeqLength);
   const selectPattern = useStudio(s => s.selectPattern); const selectChannel = useStudio(s => s.selectChannel);
   const setChannelSource = useStudio(s => s.setChannelSource); const clearPattern = useStudio(s => s.clearPattern);
+  const channelMuted = useStudio(s => s.channelMuted); const channelSolo = useStudio(s => s.channelSolo);
+  const setChannelMute = useStudio(s => s.setChannelMute); const setChannelSolo = useStudio(s => s.setChannelSolo);
+  const recording = useStudio(s => s.recording);
   const paint = React.useRef<{ on: boolean } | null>(null);
   const selStepData = selectedStep ? pattern[selectedStep.channel].steps[selectedStep.step] : null;
 
@@ -36,7 +39,8 @@ export function ChannelRack() {
         <div className="flex items-center gap-1"><span className="text-[10px] text-zinc-500">LENGTH</span>
           {LEN_OPTIONS.map(n => <button key={n} onClick={() => setSeqLength(n)} className={cn("rounded border px-2 py-0.5 font-mono text-[11px]", seqLength === n ? "border-amber-500 bg-amber-500/20 text-amber-200" : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white")}>{n}</button>)}</div>
         <Button size="xs" variant="outline" onClick={clearPattern}><Trash2 className="h-3 w-3" /> Clear pattern</Button>
-        <span className="hidden xl:inline font-mono text-[10px] text-zinc-600">click = toggle · drag = paint · click step = inspect</span>
+        {recording && <Badge variant="red">● LIVE REC — play keys or pads</Badge>}
+        <span className="hidden xl:inline font-mono text-[10px] text-zinc-600">click = toggle · drag = paint · click step = inspect · M/S mute/solo</span>
       </div>
     </CardHeader>
     <CardContent className="p-2">
@@ -51,10 +55,15 @@ export function ChannelRack() {
               className="w-[86px] shrink-0 rounded border border-zinc-800 bg-zinc-900 px-1 py-1 font-mono text-[10px] text-zinc-300">
               {SOURCES.map(s => <option key={s} value={s}>{s === "synth" ? "Synth" : `Pad ${Number(s.slice(4)) + 1}`}</option>)}
             </select>
+            <button title="Mute channel" aria-pressed={Boolean(channelMuted[ci])} onClick={() => setChannelMute(ci, !channelMuted[ci])}
+              className={cn("h-6 w-6 shrink-0 rounded border font-mono text-[10px] font-bold", channelMuted[ci] ? "border-red-500 bg-red-500/25 text-red-300" : "border-zinc-800 bg-zinc-900 text-zinc-500 hover:text-zinc-200")}>M</button>
+            <button title="Solo channel" aria-pressed={Boolean(channelSolo[ci])} onClick={() => setChannelSolo(ci, !channelSolo[ci])}
+              className={cn("h-6 w-6 shrink-0 rounded border font-mono text-[10px] font-bold", channelSolo[ci] ? "border-cyan-400 bg-cyan-500/25 text-cyan-200" : "border-zinc-800 bg-zinc-900 text-zinc-500 hover:text-zinc-200")}>S</button>
             <div className="flex flex-1 gap-[2px] group-of-4">
               {Array.from({ length: seqLength }, (_, si) => { const st = ch.steps[si];
                 return <span key={si} className={cn("flex flex-1 gap-[2px]", si % 4 === 3 && si < seqLength - 1 && "mr-1")}>
                   <StepButton label={`${ch.name} step ${si + 1}`} step={si} active={st.active} velocity={st.velocity}
+                    accent={st.accent} ratchet={st.ratchet} gate={st.gate} microShift={st.micro_shift}
                     isPlayhead={currentStep === si} isSelected={selectedStep?.channel === ci && selectedStep?.step === si}
                     onPaintStart={() => { selectChannel(ci); paintStart(ci, si); }}
                     onToggle={() => { useStudio.getState().setStep(ci, si, {}); }}
@@ -84,6 +93,17 @@ export function ChannelRack() {
           <label className="flex items-center gap-2 text-[11px] text-zinc-400">Probability
             <Slider value={selStepData.probability ?? 1} min={0} max={1} step={.05} onValueChange={v => setStep(selectedStep.channel, selectedStep.step, { probability: v })} className="w-24" />
             <span className="w-9 font-mono text-zinc-200">{Math.round((selStepData.probability ?? 1) * 100)}%</span></label>
+          <label className="flex items-center gap-1 text-[11px] text-zinc-400">Ratchet
+            {[1, 2, 3, 4].map(r => <button key={r} onClick={() => setStep(selectedStep.channel, selectedStep.step, { ratchet: r })}
+              className={cn("h-5 w-5 rounded border font-mono text-[10px]", (selStepData.ratchet ?? 1) === r ? "border-amber-500 bg-amber-500/25 text-amber-200" : "border-zinc-700 bg-zinc-900 text-zinc-400")}>{r}</button>)}</label>
+          <label className="flex items-center gap-2 text-[11px] text-zinc-400">Gate
+            <Slider value={selStepData.gate ?? 1} min={.1} max={2} step={.05} onValueChange={v => setStep(selectedStep.channel, selectedStep.step, { gate: v })} className="w-20" />
+            <span className="w-8 font-mono text-zinc-200">{(selStepData.gate ?? 1).toFixed(2)}</span></label>
+          <label className="flex items-center gap-2 text-[11px] text-zinc-400">Micro
+            <Slider value={selStepData.micro_shift ?? 0} min={-24} max={24} step={1} onValueChange={v => setStep(selectedStep.channel, selectedStep.step, { micro_shift: Math.round(v) })} className="w-20" />
+            <span className="w-8 font-mono text-zinc-200">{selStepData.micro_shift ?? 0}</span></label>
+          <label className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+            <input type="checkbox" checked={Boolean(selStepData.accent)} onChange={e => setStep(selectedStep.channel, selectedStep.step, { accent: e.target.checked })} className="accent-amber-500" /> Accent</label>
           <Button size="xs" variant={selStepData.active ? "amber" : "outline"} onClick={() => setStep(selectedStep.channel, selectedStep.step, { active: !selStepData.active })}>{selStepData.active ? "On" : "Off"}</Button>
         </> : <span className="text-[11px] text-zinc-600">Click a step to edit velocity, note and probability.</span>}
       </div>

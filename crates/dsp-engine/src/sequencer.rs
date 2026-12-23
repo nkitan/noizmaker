@@ -8,6 +8,8 @@ pub struct Sequencer {
     pub length: usize, // 16/32/64 typical, clamped 1..64
     pub enabled: bool,
     pub selected_channel: usize,
+    pub muted: [bool; 16],
+    pub solo: [bool; 16],
 }
 
 impl Sequencer {
@@ -21,7 +23,18 @@ impl Sequencer {
             length: 16,
             enabled: false,
             selected_channel: 0,
+            muted: [false; 16],
+            solo: [false; 16],
         }
+    }
+
+    /// A channel plays when not muted and either no channel is soloed or it is.
+    pub fn channel_audible(&self, ch: usize) -> bool {
+        if self.muted[ch] {
+            return false;
+        }
+        let any_solo = self.solo.iter().any(|&s| s);
+        !any_solo || self.solo[ch]
     }
 }
 

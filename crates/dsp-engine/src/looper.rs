@@ -123,18 +123,18 @@ impl Looper {
                 }
             }
             LooperAction::Clear => {
+                // Only zero regions that could have been written; avoids a
+                // full max-buffer memset in the real-time audio callback.
+                let used = (tr.len_frames * 2).min(tr.buffer.len());
+                tr.buffer[..used].fill(0.0);
+                let undo_used = (tr.undo_len * 2).min(tr.undo.len());
+                tr.undo[..undo_used].fill(0.0);
                 tr.len_frames = 0;
                 tr.pos = 0;
                 tr.state = LoopState::Empty;
                 tr.has_undo = false;
                 tr.undo_len = 0;
                 tr.snap_done = false;
-                for s in tr.buffer.iter_mut() {
-                    *s = 0.0;
-                }
-                for s in tr.undo.iter_mut() {
-                    *s = 0.0;
-                }
             }
             LooperAction::Undo => {
                 if tr.has_undo && tr.undo_len > 0 {

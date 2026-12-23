@@ -19,6 +19,10 @@ export type Command =
   | { type: "looper"; track: number; action: string }
   | { type: "armResample"; pad: number; bars: number }
   | { type: "sequencerStep"; channel: number; step: number; active: boolean; velocity: number; note: number; probability?: number }
+  | { type: "setSequencerStep"; channel: number; step: number; active: boolean; velocity: number; note: number; probability: number; microShift: number; ratchet: number; gate: number; accent: boolean }
+  | { type: "sequencerChannelMute"; channel: number; muted: boolean }
+  | { type: "sequencerChannelSolo"; channel: number; solo: boolean }
+  | { type: "setRecording"; recording: boolean }
   | { type: "sequencerToggle"; enabled: boolean }
   | { type: "sequencerLength"; steps: number }
   | { type: "selectPattern"; pattern: number }
@@ -36,7 +40,7 @@ export type Command =
   | { type: "audioSettings" }
   | { type: "setAudioSettings"; deviceId?: string; sampleRate?: number; bufferSize?: number; inputDevice?: string };
 
-export type AudioSettings = { deviceId: string; deviceName: string; sampleRate: number; bufferSize: number; inputDevice: string; devices?: string[]; inputDevices?: string[] };
+export type AudioSettings = { deviceId: string; deviceName: string; sampleRate: number; bufferSize: number; inputDevice: string; devices?: string[]; inputDevices?: string[]; streamErrors?: number };
 export type HardwareStatus = { connected: boolean; name: string; mode: string; demo: boolean };
 
 export const isTauri = () => typeof window !== "undefined" && ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
@@ -102,6 +106,9 @@ function normalizeTelemetry(p?: Record<string, unknown> | null): Telemetry {
     seqSteps: Array.isArray(seqStepsRaw)
       ? Array.from({ length: 8 }, (_, i) => intInRange((seqStepsRaw as unknown[])[i], 0, 0, 255))
       : undefined,
+    recording: typeof p?.recording === "boolean" ? p.recording : undefined,
+    channelMuted: typeof p?.channel_muted === "number" ? intInRange(p.channel_muted, 0, 0, 0xffff) : undefined,
+    channelSolo: typeof p?.channel_solo === "number" ? intInRange(p.channel_solo, 0, 0, 0xffff) : undefined,
   };
 }
 
@@ -137,6 +144,10 @@ export async function sendCommand(cmd: Command): Promise<unknown> {
     case "noteOn": demoEngine.noteOn(cmd.note, cmd.velocity); break;
     case "noteOff": demoEngine.noteOff(cmd.note); break;
     case "setParam": demoEngine.setParam(cmd.param, cmd.value); break;
+    case "setRecording": break;
+    case "setSequencerStep": break;
+    case "sequencerChannelMute": break;
+    case "sequencerChannelSolo": break;
     case "setPlaying": demoEngine.setPlaying(cmd.playing); break;
     case "setTempo": demoEngine.bpm = cmd.bpm; demoEngine.setParam("tempo", cmd.bpm); break;
     case "triggerPad": demoEngine.triggerPad(cmd.pad, cmd.velocity); break;
@@ -205,7 +216,7 @@ export function normalizeProject(raw: unknown): Record<string, unknown> | null {
   };
   const sources = Array.isArray(p.channel_sources) ? (p.channel_sources as unknown[]).map(srcStr) : [];
   const names = ["Synth Lead", "Kick", "Snare", "Hat", "Chord Pad", "Perc", "Bass Synth", "Pluck"];
-  const mkStep = () => ({ active: false, velocity: 100, note: 60, probability: 1, micro_shift: 0 });
+  const mkStep = () => ({ active: false, velocity: 100, note: 60, probability: 1, micro_shift: 0, ratchet: 1, gate: 1, accent: false });
   const stepFrom = (raw: unknown) => {
     if (!raw || typeof raw !== "object") return mkStep();
     const st = raw as Record<string, unknown>;
@@ -215,6 +226,9 @@ export function normalizeProject(raw: unknown): Record<string, unknown> | null {
       note: intInRange(st.note, 60, 0, 127),
       probability: clampNum(finiteNum(st.probability, 1), 0, 1),
       micro_shift: intInRange(st.micro_shift ?? st.microShift, 0, -128, 127),
+      ratchet: intInRange(st.ratchet, 1, 1, 4),
+      gate: clampNum(finiteNum(st.gate, 1), 0.1, 2),
+      accent: Boolean(st.accent),
     };
   };
   const rp = Array.isArray(p.patterns) ? (p.patterns as unknown[]) : [];
@@ -232,6 +246,21 @@ export function normalizeProject(raw: unknown): Record<string, unknown> | null {
   );
   const rawNames = Array.isArray(p.sample_names) ? (p.sample_names as unknown[]) : [];
   const sampleNames = Array.from({ length: 16 }, (_, i) => typeof rawNames[i] === "string" ? rawNames[i] as string : "");
+  const rawMuted = Array.isArray(p.channel_muted) ? (p.channel_muted as unknown[]) : [];
+  const rawSolo = Array.isArray(p.channel_solo) ? (p.channel_solo as unknown[]) : [];
+  const channelMuted = Array.from({ length: 8 }, (_, i) => Boolean(rawMuted[i]));
+  const channelSolo = Array.from({ length: 8 }, (_, i) => Boolean(rawSolo[i]));
+  const rawPadParams = Array.isArray(p.pad_params) ? (p.pad_params as unknown[]) : [];
+  const padParams = Array.from({ length: 16 }, (_, i) => {
+    const row = Array.isArray(rawPadParams[i]) ? (rawPadParams[i] as unknown[]) : [];
+    const out: Record<string, number> = {};
+    for (const pair of row) {
+      if (Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "number" && Number.isFinite(pair[1])) {
+        out[pair[0]] = pair[1];
+      }
+    }
+    return out;
+  });
   const bpmRaw = p.bpm;
   return {
     name: typeof p.name === "string" ? p.name : undefined,
@@ -244,6 +273,9 @@ export function normalizeProject(raw: unknown): Record<string, unknown> | null {
     activePattern: p.active_pattern !== undefined ? intInRange(p.active_pattern, 0, 0, 7) : undefined,
     patterns,
     sampleNames,
+    channelMuted,
+    channelSolo,
+    padParams,
   };
 }
 

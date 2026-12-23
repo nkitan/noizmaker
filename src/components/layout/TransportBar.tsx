@@ -5,7 +5,7 @@ import { Switch } from "@/components/ui/switch";
 import { RotaryKnob } from "@/components/synth/RotaryKnob";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { sendCommand } from "@/lib/tauriBridge";
-import { Play, Square, Circle, Settings, Save, FolderOpen, Download, AudioLines, Hand } from "lucide-react";
+import { Play, Square, Circle, Settings, Save, FolderOpen, Download, AudioLines, Hand, CircleDot } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 function Meter({ value, label }: { value: number; label: string }) {
@@ -24,6 +24,7 @@ export function TransportBar() {
   const mode = useStudio(s => s.mode); const setMode = useStudio(s => s.setMode);
   const seqEnabled = useStudio(s => s.seqEnabled); const toggleSeq = useStudio(s => s.toggleSeq);
   const swing = useStudio(s => s.swing); const setParam = useStudio(s => s.setParam);
+  const recording = useStudio(s => s.recording); const setRecording = useStudio(s => s.setRecording);
   const master = useStudio(s => s.masterGain); const t = useStudio(s => s.telemetry);
   const setSettingsOpen = useStudio(s => s.setSettingsOpen); const saveProject = useStudio(s => s.saveProject); const openProject = useStudio(s => s.openProject);
   const [masterRec, setMasterRec] = React.useState(false);
@@ -68,6 +69,13 @@ export function TransportBar() {
     <label className="flex items-center gap-1.5 text-[11px] text-zinc-400">Seq
       <Switch checked={seqEnabled} onCheckedChange={v => toggleSeq(v)} label="Sequencer enable" />
     </label>
+    <Button size="xs" variant={recording ? "danger" : "outline"} onClick={() => {
+      const next = !recording;
+      if (next && !seqEnabled) toggleSeq(true);
+      setRecording(next);
+    }} title="Live-record keys and sampler pads into the active sequencer channel (R)" aria-pressed={recording}>
+      <CircleDot className={cn("h-3 w-3", recording && "animate-pulseRed")} /> {recording ? "REC ARMED" : "Seq Rec"}
+    </Button>
 
     <div className="ml-auto flex items-center gap-3">
       <div className="hidden lg:flex flex-col gap-[3px]"><Meter value={t.rmsL} label="L" /><Meter value={t.rmsR} label="R" /></div>

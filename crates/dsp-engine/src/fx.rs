@@ -1,5 +1,6 @@
 //! Chorus (modulated delay), tempo-synced ping-pong delay, Freeverb-style reverb.
 //! All buffers allocated at construction; tick() is allocation-free.
+use protocol::ParamArray;
 
 pub struct Fx {
     sr: f32,
@@ -67,7 +68,7 @@ impl Fx {
         a + (b - a) * f
     }
 
-    pub fn tick(&mut self, inp_l: f32, inp_r: f32, p: &[f32; 45], bpm: f32) -> (f32, f32) {
+    pub fn tick(&mut self, inp_l: f32, inp_r: f32, p: &ParamArray, bpm: f32) -> (f32, f32) {
         let sr = self.sr;
         // --- chorus: 15..25 ms modulated delay, slow LFO ---
         self.ch_ph = (self.ch_ph + 0.3 / sr).rem_euclid(1.0);
@@ -148,7 +149,7 @@ mod tests {
     #[test]
     fn tiny_sample_rate_does_not_panic() {
         let mut fx = Fx::new(0.1);
-        let p = [0.0f32; 45];
+        let p = [0.0f32; protocol::PARAM_COUNT];
         let out = fx.tick(0.5, 0.5, &p, 120.0);
         assert!(out.0.is_finite() && out.1.is_finite());
     }
@@ -161,7 +162,7 @@ mod tests {
     #[test]
     fn reverb_stays_stereo_separate() {
         let mut fx = Fx::new(44100.0);
-        let mut p = [0.0f32; 45];
+        let mut p = [0.0f32; protocol::PARAM_COUNT];
         p[30] = 0.5; // size
         p[31] = 1.0; // reverb mix
         let first = fx.tick(1.0, 0.0, &p, 120.0);

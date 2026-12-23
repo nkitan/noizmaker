@@ -28,6 +28,7 @@ export function AudioSettingsDialog() {
         <div className="mb-1 flex justify-between text-[11px] text-zinc-400"><span>CPU LOAD</span><span className="font-mono">{(cpu * 100).toFixed(0)}%</span></div>
         <div className="h-3 overflow-hidden rounded border border-zinc-800 bg-zinc-900"><div className={cn("h-full transition-all", cpu > .75 ? "bg-red-500" : cpu > .45 ? "bg-amber-400" : "bg-green-500")} style={{ width: `${Math.min(100, cpu * 100)}%` }} /></div>
         <p className="mt-1 text-[11px] text-zinc-500">Smaller buffers lower latency but raise CPU. In demo mode settings are stored locally; desktop app applies them to the Rust engine.</p>
+        {(audio.streamErrors ?? 0) > 0 && <p className="mt-1 text-[11px] text-red-300">Audio stream reported {audio.streamErrors} error(s) — try a larger buffer or another output device.</p>}
       </div>
       <div className="flex items-center justify-between">
         <Badge variant="amber">Demo engine in browser</Badge>

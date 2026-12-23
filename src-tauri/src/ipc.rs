@@ -14,6 +14,7 @@ pub struct AppState {
     pub sample_names: Mutex<Vec<String>>,
     pub settings: Mutex<AudioSettings>,
     pub telemetry_rx: Mutex<Option<rtrb::Consumer<protocol::TelemetryFrame>>>,
+    pub last_oled: Mutex<String>,
     pub shutdown: std::sync::atomic::AtomicBool,
 }
 
@@ -218,6 +219,41 @@ pub fn json_to_command(v: &Value) -> Result<AudioCommand, String> {
             note: field_midi(v, "note", 60)?,
             probability: field_f32(v, "probability", 1.0)?,
         },
+        "setSequencerStep" => {
+            let channel = field_usize(v, "channel", 0, 15)?;
+            let step = field_usize(v, "step", 0, 63)?;
+            let ms = field_f32(v, "microShift", field_f32(v, "micro_shift", 0.0)?)?;
+            let ratchet_f = field_f32(v, "ratchet", 1.0)?;
+            let gate = field_f32(v, "gate", 1.0)?;
+            if !(0.05..=4.0).contains(&gate) {
+                return Err(format!("gate: {gate} out of range 0.05..=4"));
+            }
+            AudioCommand::SetSequencerStep {
+                channel,
+                step,
+                data: protocol::StepData {
+                    active: field_bool(v, "active", true)?,
+                    velocity: field_midi(v, "velocity", 100)?,
+                    note: field_midi(v, "note", 60)?,
+                    probability: field_f32(v, "probability", 1.0)?.clamp(0.0, 1.0),
+                    micro_shift: ms.round().clamp(-128.0, 127.0) as i8,
+                    ratchet: ratchet_f.round().clamp(1.0, 4.0) as u8,
+                    gate: gate.clamp(0.1, 2.0),
+                    accent: field_bool(v, "accent", false)?,
+                },
+            }
+        }
+        "sequencerChannelMute" => AudioCommand::SequencerSetChannelMute {
+            channel: field_usize(v, "channel", 0, 15)?,
+            muted: field_bool(v, "muted", false)?,
+        },
+        "sequencerChannelSolo" => AudioCommand::SequencerSetChannelSolo {
+            channel: field_usize(v, "channel", 0, 15)?,
+            solo: field_bool(v, "solo", false)?,
+        },
+        "setRecording" => AudioCommand::SetRecording {
+            recording: field_bool(v, "recording", false)?,
+        },
         "clearPattern" => AudioCommand::SequencerClearPattern {
             pattern: field_usize(v, "pattern", 0, 7)?,
         },
@@ -324,7 +360,7 @@ pub fn open_project(state: State<'_, AppState>, path: String) -> Result<Project,
                 AudioCommand::LoadSample {
                     pad,
                     data,
-                    name,
+                    name: Arc::from(name.as_str()),
                     choke_group: 0,
                 },
             ),
@@ -355,7 +391,7 @@ pub fn load_sample(state: State<'_, AppState>, pad: usize, path: String) -> Resu
         AudioCommand::LoadSample {
             pad,
             data,
-            name,
+            name: Arc::from(name.as_str()),
             choke_group: 0,
         },
     );
@@ -421,7 +457,7 @@ pub fn export_master(state: State<'_, AppState>, path: String) -> Result<(), Str
 pub fn audio_settings(state: State<'_, AppState>) -> Value {
     let sr = state.host.sample_rate() as u32;
     let dev = state.host.device_name();
-    json!({ "devices": crate::audio_host::list_output_devices(), "device": dev, "deviceId": dev, "deviceName": dev, "sampleRate": sr, "bufferSize": state.host.buffer_size(), "sampleRates": [44100, 48000], "bufferSizes": [256, 512, 1024, 2048] })
+    json!({ "devices": crate::audio_host::list_output_devices(), "device": dev, "deviceId": dev, "deviceName": dev, "sampleRate": sr, "bufferSize": state.host.buffer_size(), "sampleRates": [44100, 48000, 96000], "bufferSizes": [128, 256, 512, 1024, 2048], "streamErrors": state.host.stream_errors() })
 }
 
 #[tauri::command]
@@ -619,6 +655,38 @@ mod tests {
             cmd(json!({ "type": "setParam", "param": "filterCutoff", "value": 0.5 })),
             Ok(AudioCommand::SetParam { param: ParamId::FilterCutoff, value }) if (value - 0.5).abs() < 1e-6
         ));
+        assert!(matches!(
+            cmd(json!({ "type": "setParam", "param": "synth_engine", "value": 2 })),
+            Ok(AudioCommand::SetParam {
+                param: ParamId::SynthEngine,
+                ..
+            })
+        ));
+        assert!(matches!(
+            cmd(json!({ "type": "setParam", "param": "sample_loop_start", "value": 0.25 })),
+            Ok(AudioCommand::SetParam {
+                param: ParamId::SampleLoopStart,
+                ..
+            })
+        ));
+        assert!(matches!(
+            cmd(json!({ "type": "setRecording", "recording": true })),
+            Ok(AudioCommand::SetRecording { recording: true })
+        ));
+        assert!(matches!(
+            cmd(json!({ "type": "sequencerChannelMute", "channel": 2, "muted": true })),
+            Ok(AudioCommand::SequencerSetChannelMute {
+                channel: 2,
+                muted: true
+            })
+        ));
+        assert!(matches!(
+            cmd(json!({ "type": "setSequencerStep", "channel": 1, "step": 4, "active": true,
+                "velocity": 90, "note": 64, "probability": 0.5, "microShift": -3,
+                "ratchet": 3, "gate": 1.5, "accent": true })),
+            Ok(AudioCommand::SetSequencerStep { channel: 1, step: 4, data })
+                if data.ratchet == 3 && data.micro_shift == -3 && data.accent && (data.gate - 1.5).abs() < 1e-6
+        ));
     }
 
     #[test]
@@ -656,5 +724,12 @@ mod tests {
         assert!(cmd(json!({ "type": "unknown" })).is_err());
         assert!(cmd(json!({ "type": "setTempo", "bpm": "fast" })).is_err());
         assert!(cmd(json!({ "type": "sequencerLength", "steps": 0 })).is_ok());
+        assert!(
+            cmd(json!({ "type": "setSequencerStep", "channel": 0, "step": 0, "gate": 99.0 }))
+                .is_err()
+        );
+        assert!(
+            cmd(json!({ "type": "sequencerChannelSolo", "channel": 16, "solo": true })).is_err()
+        );
     }
 }

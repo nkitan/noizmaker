@@ -11,7 +11,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, SampleFormat, StreamConfig};
 use protocol::{AudioCommand, Project, TelemetryFrame};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -34,13 +34,17 @@ impl Default for AudioSettings {
 pub enum EngineRequest {
     Cmd(AudioCommand),
     ApplyProject(Box<Project>),
-    Snapshot(mpsc::Sender<Project>),
+    Snapshot {
+        buf: Box<Project>,
+        reply: mpsc::Sender<Project>,
+    },
     PadBuffer {
         pad: usize,
         reply: mpsc::Sender<Option<Arc<Vec<f32>>>>,
     },
     LooperData {
         track: usize,
+        buf: Vec<f32>,
         reply: mpsc::Sender<Option<(Vec<f32>, f32)>>,
     },
 }
@@ -61,22 +65,26 @@ impl MasterRecorder {
         }
     }
     pub fn start(&self, sample_rate: f32) {
+        self.active.store(false, Ordering::Release);
         let mut b = lock(&self.buf);
         b.clear();
+        // 120 s cap at up to 192 kHz stereo. `reserve` may allocate here only
+        // (host/UI thread); the audio callback only appends within capacity.
         let frames = if sample_rate.is_finite() && sample_rate > 0.0 {
             (sample_rate as usize).min(192_000) * 2 * 120
         } else {
             0
         };
-        b.reserve(frames);
-        self.active.store(true, Ordering::Relaxed);
+        let extra = frames.saturating_sub(b.capacity());
+        b.reserve(extra);
+        self.active.store(true, Ordering::Release);
     }
     pub fn stop_take(&self) -> Vec<f32> {
-        self.active.store(false, Ordering::Relaxed);
+        self.active.store(false, Ordering::Release);
         std::mem::take(&mut *lock(&self.buf))
     }
     pub fn is_recording(&self) -> bool {
-        self.active.load(Ordering::Relaxed)
+        self.active.load(Ordering::Acquire)
     }
 }
 
@@ -109,6 +117,7 @@ pub struct AudioHostHandle {
     ctl_tx: mpsc::Sender<HostCtl>,
     inner: Mutex<HandleInner>,
     pub recorder: Arc<MasterRecorder>,
+    stream_errors: Arc<AtomicU64>,
 }
 
 impl AudioHostHandle {
@@ -116,9 +125,11 @@ impl AudioHostHandle {
         let (ctl_tx, ctl_rx) = mpsc::channel::<HostCtl>();
         let recorder = Arc::new(MasterRecorder::new());
         let rec_host = recorder.clone();
+        let stream_errors = Arc::new(AtomicU64::new(0));
+        let errors_host = stream_errors.clone();
         std::thread::Builder::new()
             .name("audio-host".into())
-            .spawn(move || host_thread(ctl_rx, rec_host))
+            .spawn(move || host_thread(ctl_rx, rec_host, errors_host))
             .map_err(|e| format!("spawn audio-host thread: {e}"))?;
         Ok(Arc::new(Self {
             ctl_tx,
@@ -129,6 +140,7 @@ impl AudioHostHandle {
                 buffer_size: 1024,
             }),
             recorder,
+            stream_errors,
         }))
     }
 
@@ -183,6 +195,9 @@ impl AudioHostHandle {
     pub fn device_name(&self) -> String {
         lock(&self.inner).device_name.clone()
     }
+    pub fn stream_errors(&self) -> u64 {
+        self.stream_errors.load(Ordering::Relaxed)
+    }
     fn fwd(&self) -> Option<mpsc::Sender<EngineRequest>> {
         lock(&self.inner).fwd_tx.clone()
     }
@@ -209,20 +224,44 @@ impl AudioHostHandle {
             .map_err(|_| "audio thread timeout".to_string())
     }
     pub fn snapshot_project(&self) -> Result<Project, String> {
-        self.request(EngineRequest::Snapshot)
+        // Preallocate the canonical project snapshot shape outside the audio
+        // callback so filling it is allocation-free in the RT path.
+        let mut buf = Project {
+            params: Vec::with_capacity(protocol::PARAM_COUNT),
+            ..Project::default()
+        };
+        buf.channel_sources.reserve(8);
+        buf.channel_muted = Vec::with_capacity(8);
+        buf.channel_solo = Vec::with_capacity(8);
+        buf.sample_names = (0..16).map(|_| String::with_capacity(512)).collect();
+        buf.pad_params = (0..16).map(|_| Vec::with_capacity(18)).collect();
+        self.request(move |reply| EngineRequest::Snapshot {
+            buf: Box::new(buf),
+            reply,
+        })
     }
     pub fn pad_buffer(&self, pad: usize) -> Result<Option<Arc<Vec<f32>>>, String> {
         self.request(|reply| EngineRequest::PadBuffer { pad, reply })
     }
     pub fn looper_track_data(&self, track: usize) -> Result<Option<(Vec<f32>, f32)>, String> {
-        self.request(|reply| EngineRequest::LooperData { track, reply })
+        // Preallocate the maximum 4-bar loop at the current rate so the audio
+        // callback can copy into it without allocating.
+        let cap = ((16.0 * self.sample_rate()).max(0.0) as usize)
+            .saturating_mul(2)
+            .max(1024);
+        let buf = Vec::with_capacity(cap);
+        self.request(move |reply| EngineRequest::LooperData { track, buf, reply })
     }
     pub fn apply_project(&self, p: Project) {
         self.send_request(EngineRequest::ApplyProject(Box::new(p)));
     }
 }
 
-fn host_thread(ctl_rx: mpsc::Receiver<HostCtl>, recorder: Arc<MasterRecorder>) {
+fn host_thread(
+    ctl_rx: mpsc::Receiver<HostCtl>,
+    recorder: Arc<MasterRecorder>,
+    errors: Arc<AtomicU64>,
+) {
     // Held purely for drop timing: stream lives here until Stop/restart.
     let mut _live: Option<cpal::Stream> = None;
     while let Ok(msg) = ctl_rx.recv() {
@@ -237,7 +276,7 @@ fn host_thread(ctl_rx: mpsc::Receiver<HostCtl>, recorder: Arc<MasterRecorder>) {
                 reply,
             } => {
                 _live = None;
-                let out = build_stream(settings, telemetry, recorder.clone());
+                let out = build_stream(settings, telemetry, recorder.clone(), errors.clone());
                 match out {
                     Ok((stream, info)) => {
                         _live = Some(stream);
@@ -339,6 +378,7 @@ fn build_typed<T>(
     mut ring_rx: rtrb::Consumer<EngineRequest>,
     mut tel_tx: rtrb::Producer<TelemetryFrame>,
     recorder: Arc<MasterRecorder>,
+    errors: Arc<AtomicU64>,
 ) -> Result<cpal::Stream, String>
 where
     T: cpal::SizedSample + cpal::FromSample<f32> + Copy + Default,
@@ -358,18 +398,31 @@ where
             config,
             move |data: &mut [T], _info| {
                 let t0 = Instant::now();
-                while let Ok(req) = ring_rx.pop() {
+                // Bounded work per callback: a burst of UI/MIDI traffic cannot
+                // starve the render loop; remaining requests drain next block.
+                for _ in 0..256 {
+                    let Ok(req) = ring_rx.pop() else {
+                        break;
+                    };
                     match req {
                         EngineRequest::Cmd(cmd) => engine.handle_command(&cmd),
                         EngineRequest::ApplyProject(p) => engine.apply_project(&p),
-                        EngineRequest::Snapshot(reply) => {
-                            let _ = reply.send(engine.snapshot_project());
+                        EngineRequest::Snapshot { mut buf, reply } => {
+                            engine.fill_snapshot(&mut buf);
+                            let _ = reply.send(*buf);
                         }
                         EngineRequest::PadBuffer { pad, reply } => {
                             let _ = reply.send(engine.pad_buffer(pad));
                         }
-                        EngineRequest::LooperData { track, reply } => {
-                            let _ = reply.send(engine.looper_track_data(track));
+                        EngineRequest::LooperData {
+                            track,
+                            mut buf,
+                            reply,
+                        } => {
+                            let res = engine
+                                .looper_track_into(track, &mut buf)
+                                .map(|sr| (buf, sr));
+                            let _ = reply.send(res);
                         }
                     }
                 }
@@ -386,9 +439,13 @@ where
                     let frames = (total_frames - offset).min(max_frames);
                     let buf = &mut scratch[..frames * 2];
                     engine.process_block(buf);
-                    if recorder.active.load(Ordering::Relaxed) {
+                    if recorder.active.load(Ordering::Acquire) {
                         if let Ok(mut b) = recorder.buf.try_lock() {
-                            b.extend_from_slice(buf);
+                            let space = b.capacity().saturating_sub(b.len());
+                            let n = buf.len().min(space);
+                            if n > 0 {
+                                b.extend_from_slice(&buf[..n]);
+                            }
                         }
                     }
                     for i in 0..frames {
@@ -410,8 +467,9 @@ where
             },
             move |e| {
                 err_count += 1;
-                if err_count <= 3 {
-                    eprintln!("[audio] stream error: {e}");
+                let total = errors.fetch_add(1, Ordering::Relaxed) + 1;
+                if err_count <= 3 || total.is_power_of_two() {
+                    eprintln!("[audio] stream error ({total}): {e}");
                 }
             },
             None,
@@ -423,6 +481,7 @@ fn build_stream(
     settings: AudioSettings,
     tel_tx: rtrb::Producer<TelemetryFrame>,
     recorder: Arc<MasterRecorder>,
+    errors: Arc<AtomicU64>,
 ) -> Result<(cpal::Stream, StartInfo), String> {
     let device = pick_device(&settings.device).ok_or("no audio output device")?;
     let device_name = device.name().unwrap_or_else(|_| "default".into());
@@ -437,32 +496,96 @@ fn build_stream(
     let (ring_tx, ring_rx) = rtrb::RingBuffer::<EngineRequest>::new(8192);
     let engine = dsp_engine::MasterEngine::new(sample_rate);
     let stream = match format {
-        SampleFormat::F32 => {
-            build_typed::<f32>(&device, &config, engine, ring_rx, tel_tx, recorder)
-        }
-        SampleFormat::F64 => {
-            build_typed::<f64>(&device, &config, engine, ring_rx, tel_tx, recorder)
-        }
-        SampleFormat::I16 => {
-            build_typed::<i16>(&device, &config, engine, ring_rx, tel_tx, recorder)
-        }
-        SampleFormat::I32 => {
-            build_typed::<i32>(&device, &config, engine, ring_rx, tel_tx, recorder)
-        }
-        SampleFormat::I64 => {
-            build_typed::<i64>(&device, &config, engine, ring_rx, tel_tx, recorder)
-        }
-        SampleFormat::U8 => build_typed::<u8>(&device, &config, engine, ring_rx, tel_tx, recorder),
-        SampleFormat::U16 => {
-            build_typed::<u16>(&device, &config, engine, ring_rx, tel_tx, recorder)
-        }
-        SampleFormat::U32 => {
-            build_typed::<u32>(&device, &config, engine, ring_rx, tel_tx, recorder)
-        }
-        SampleFormat::U64 => {
-            build_typed::<u64>(&device, &config, engine, ring_rx, tel_tx, recorder)
-        }
-        SampleFormat::I8 => build_typed::<i8>(&device, &config, engine, ring_rx, tel_tx, recorder),
+        SampleFormat::F32 => build_typed::<f32>(
+            &device,
+            &config,
+            engine,
+            ring_rx,
+            tel_tx,
+            recorder,
+            errors.clone(),
+        ),
+        SampleFormat::F64 => build_typed::<f64>(
+            &device,
+            &config,
+            engine,
+            ring_rx,
+            tel_tx,
+            recorder,
+            errors.clone(),
+        ),
+        SampleFormat::I16 => build_typed::<i16>(
+            &device,
+            &config,
+            engine,
+            ring_rx,
+            tel_tx,
+            recorder,
+            errors.clone(),
+        ),
+        SampleFormat::I32 => build_typed::<i32>(
+            &device,
+            &config,
+            engine,
+            ring_rx,
+            tel_tx,
+            recorder,
+            errors.clone(),
+        ),
+        SampleFormat::I64 => build_typed::<i64>(
+            &device,
+            &config,
+            engine,
+            ring_rx,
+            tel_tx,
+            recorder,
+            errors.clone(),
+        ),
+        SampleFormat::U8 => build_typed::<u8>(
+            &device,
+            &config,
+            engine,
+            ring_rx,
+            tel_tx,
+            recorder,
+            errors.clone(),
+        ),
+        SampleFormat::U16 => build_typed::<u16>(
+            &device,
+            &config,
+            engine,
+            ring_rx,
+            tel_tx,
+            recorder,
+            errors.clone(),
+        ),
+        SampleFormat::U32 => build_typed::<u32>(
+            &device,
+            &config,
+            engine,
+            ring_rx,
+            tel_tx,
+            recorder,
+            errors.clone(),
+        ),
+        SampleFormat::U64 => build_typed::<u64>(
+            &device,
+            &config,
+            engine,
+            ring_rx,
+            tel_tx,
+            recorder,
+            errors.clone(),
+        ),
+        SampleFormat::I8 => build_typed::<i8>(
+            &device,
+            &config,
+            engine,
+            ring_rx,
+            tel_tx,
+            recorder,
+            errors.clone(),
+        ),
         _ => return Err(format!("unsupported output format {format:?}")),
     }?;
     stream.play().map_err(|e| e.to_string())?;
@@ -471,9 +594,24 @@ fn build_stream(
         .name("engine-forwarder".into())
         .spawn(move || {
             let mut ring_tx = ring_tx;
-            while let Ok(req) = fwd_rx.recv() {
-                if ring_tx.push(req).is_err() {
-                    break;
+            while let Ok(mut pending) = fwd_rx.recv() {
+                // Never drop the forwarder or a request when the ring is
+                // transiently full: keep the request and retry with a bounded
+                // spin/backoff until the audio callback frees space.
+                let mut spins = 0u32;
+                loop {
+                    match ring_tx.push(pending) {
+                        Ok(()) => break,
+                        Err(rtrb::PushError::Full(req)) => {
+                            pending = req;
+                            spins = spins.wrapping_add(1);
+                            if spins.is_multiple_of(256) {
+                                std::thread::sleep(std::time::Duration::from_micros(200));
+                            } else {
+                                std::thread::yield_now();
+                            }
+                        }
+                    }
                 }
             }
         })

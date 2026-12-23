@@ -281,7 +281,7 @@ pub fn load_builtin_pads(host: &crate::audio_host::AudioHostHandle, names: &mut 
         host.send_cmd(AudioCommand::LoadSample {
             pad,
             data,
-            name: PAD_NAMES[pad].to_string(),
+            name: std::sync::Arc::from(PAD_NAMES[pad]),
             choke_group: 0,
         });
         if pad < names.len() {

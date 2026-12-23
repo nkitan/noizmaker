@@ -5,7 +5,8 @@ use protocol::Project;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-/// Load WAV -> stereo interleaved f32 resampled to `target_sr` (cubic Hermite).
+/// Load WAV -> stereo interleaved f32, sanitized and resampled to `target_sr`
+/// with a band-limited Blackman-windowed sinc filter.
 pub fn load_wav(path: &Path, target_sr: f32) -> Result<Arc<Vec<f32>>, String> {
     if !target_sr.is_finite() || target_sr <= 0.0 {
         return Err(format!("invalid target sample rate: {target_sr}"));
@@ -55,16 +56,14 @@ pub fn load_wav(path: &Path, target_sr: f32) -> Result<Arc<Vec<f32>>, String> {
         stereo.push(mono[i * ch]);
         stereo.push(mono[i * ch + rch]);
     }
+    for v in stereo.iter_mut() {
+        *v = if v.is_finite() {
+            v.clamp(-1.5, 1.5)
+        } else {
+            0.0
+        };
+    }
     Ok(Arc::new(resample(&stereo, sr, target_sr)))
-}
-
-fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
-    let t2 = t * t;
-    let t3 = t2 * t;
-    0.5 * ((2.0 * b)
-        + (-a + c) * t
-        + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
-        + (-a + 3.0 * b - 3.0 * c + d) * t3)
 }
 
 pub fn resample(input: &[f32], from_sr: f32, to_sr: f32) -> Vec<f32> {
@@ -80,18 +79,49 @@ pub fn resample(input: &[f32], from_sr: f32, to_sr: f32) -> Vec<f32> {
     }
     let out_frames =
         (((in_frames as f64) * (to_sr as f64) / (from_sr as f64)).floor() as usize).max(1);
+    let ratio = from_sr as f64 / to_sr as f64;
+    // Band-limit when downsampling to avoid aliasing; sinc cutoff scales with ratio.
+    let cutoff = if to_sr < from_sr {
+        (to_sr as f64 / from_sr as f64).min(1.0)
+    } else {
+        1.0
+    };
+    const HALF_TAPS: isize = 16;
+    let pi = std::f64::consts::PI;
+    let tau = std::f64::consts::TAU;
     let mut out = Vec::with_capacity(out_frames * 2);
     for i in 0..out_frames {
-        let pos = i as f32 * from_sr / to_sr;
-        let idx = (pos.floor() as usize).min(in_frames - 1);
-        let frac = pos - idx as f32;
-        for c in 0..2 {
-            let g = |k: isize| -> f32 {
-                let j = (idx as isize + k).clamp(0, in_frames as isize - 1) as usize;
-                input[j * 2 + c]
+        let pos = i as f64 * ratio;
+        let base = pos.floor() as isize;
+        let frac = pos - base as f64;
+        let mut sum_l = 0.0f64;
+        let mut sum_r = 0.0f64;
+        let mut wsum = 0.0f64;
+        for k in -HALF_TAPS + 1..=HALF_TAPS {
+            let x = k as f64 - frac;
+            if x.abs() >= HALF_TAPS as f64 {
+                continue;
+            }
+            let arg = x * cutoff;
+            let sinc = if arg.abs() < 1e-12 {
+                1.0
+            } else {
+                (pi * arg).sin() / (pi * arg)
             };
-            out.push(hermite(g(-1), g(0), g(1), g(2), frac).clamp(-1.5, 1.5));
+            let u = (x + HALF_TAPS as f64) / (2.0 * HALF_TAPS as f64);
+            let win = 0.42 - 0.5 * (tau * u).cos() + 0.08 * (2.0 * tau * u).cos();
+            let coeff = cutoff * sinc * win;
+            let j = (base + k).clamp(0, in_frames as isize - 1) as usize;
+            sum_l += input[j * 2] as f64 * coeff;
+            sum_r += input[j * 2 + 1] as f64 * coeff;
+            wsum += coeff;
         }
+        if wsum.abs() > 1e-12 {
+            sum_l /= wsum;
+            sum_r /= wsum;
+        }
+        out.push((sum_l as f32).clamp(-1.5, 1.5));
+        out.push((sum_r as f32).clamp(-1.5, 1.5));
     }
     out
 }
@@ -112,21 +142,17 @@ pub fn write_wav(path: &Path, data: &[f32], sample_rate: u32) -> Result<(), Stri
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
+    // 32-bit IEEE float PCM: bit-transparent relative to the engine's f32
+    // master bus (no integer quantization/dither step).
     let spec = hound::WavSpec {
         channels: 2,
         sample_rate,
-        bits_per_sample: 24,
-        sample_format: hound::SampleFormat::Int,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
     };
     let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
-    // Hound writes 24-bit PCM via i32 narrowed to the signed 24-bit range.
-    const I24_MAX: f32 = 8_388_607.0;
     for s in data {
-        let v = if s.is_finite() {
-            (s.clamp(-1.0, 1.0) * I24_MAX).round() as i32
-        } else {
-            0
-        };
+        let v = if s.is_finite() { *s } else { 0.0 };
         w.write_sample(v).map_err(|e| e.to_string())?;
     }
     w.finalize().map_err(|e| e.to_string())
@@ -325,15 +351,15 @@ mod tests {
     }
 
     #[test]
-    fn wav_24_bit_roundtrip_uses_full_scale() {
+    fn wav_float_roundtrip_is_bit_transparent() {
         let dir = temp_dir("roundtrip");
         let path = dir.join("tone.wav");
-        let input = vec![1.0f32, -1.0, 0.5, -0.5, 0.0, 0.25];
+        let input = vec![1.0123f32, -0.98765, 0.5, -0.5, 0.0, 0.254321];
         write_wav(&path, &input, 48000).expect("write");
         let data = load_wav(&path, 48000.0).expect("load");
         assert_eq!(data.len(), input.len());
         for (got, want) in data.iter().zip(input.iter()) {
-            assert!((got - want).abs() < 1e-4, "got {got}, want {want}");
+            assert!((got - want).abs() < 1e-7, "got {got}, want {want}");
         }
         assert!(write_wav(&path, &[0.1, 0.2, 0.3], 48000).is_err());
         assert!(write_wav(&path, &[], 48000).is_err());
@@ -397,5 +423,48 @@ mod tests {
         let (loaded, _) = load_project(&dir).expect("load");
         assert_eq!(loaded.sample_names[0], "pad1.wav");
         let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn resampler_band_limits_and_preserves_level() {
+        // 48k -> 96k upsampling a 1 kHz sine preserves amplitude and doubles length.
+        let sr = 48000.0f32;
+        let frames = 4800usize;
+        let mut input = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = (i as f32 * 2.0 * std::f32::consts::PI * 1000.0 / sr).sin() * 0.5;
+            input.push(v);
+            input.push(v);
+        }
+        let up = resample(&input, 48000.0, 96000.0);
+        assert_eq!(up.len() / 2, frames * 2);
+        let mid_rms = |data: &[f32]| -> f32 {
+            let n = data.len() / 2;
+            let start = n / 4;
+            let end = n * 3 / 4;
+            let mut sum = 0.0f64;
+            for i in start..end {
+                let v = data[i * 2] as f64;
+                sum += v * v;
+            }
+            (sum / (end - start) as f64).sqrt() as f32
+        };
+        let orig = mid_rms(&input);
+        let res = mid_rms(&up);
+        assert!((orig - 0.3535).abs() < 0.01);
+        assert!((res - orig).abs() < 0.03, "orig {orig}, resampled {res}");
+
+        // 96k -> 48k a 30 kHz tone (above new Nyquist) is strongly attenuated.
+        let sr_hi = 96000.0f32;
+        let frames_hi = 9600usize;
+        let mut hi = Vec::with_capacity(frames_hi * 2);
+        for i in 0..frames_hi {
+            let v = (i as f32 * 2.0 * std::f32::consts::PI * 30000.0 / sr_hi).sin() * 0.5;
+            hi.push(v);
+            hi.push(v);
+        }
+        let down = resample(&hi, 96000.0, 48000.0);
+        assert_eq!(down.len() / 2, frames_hi / 2);
+        let rms = mid_rms(&down);
+        assert!(rms < 0.05, "aliased high tone survived: rms {rms}");
     }
 }

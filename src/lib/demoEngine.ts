@@ -7,14 +7,17 @@ export type Telemetry = {
   // Hardware/UI mirroring (present in desktop telemetry; absent in demo)
   params?: number[]; activeNotes?: number[]; padActiveMask?: number; padLoaded?: boolean[];
   seqChannel?: number; seqPattern?: number; seqSteps?: number[];
+  recording?: boolean; channelMuted?: number; channelSolo?: number;
 };
 export type SeqLike = {
   enabled: boolean; length: number; bpm: number; swing: number; playing: boolean;
-  channels: Array<{ source: string; steps: Array<{ active: boolean; velocity: number; note: number; probability?: number }> }>;
+  channels: Array<{ source: string; steps: Array<{ active: boolean; velocity: number; note: number; probability?: number; ratchet?: number; gate?: number; accent?: boolean; micro_shift?: number }> }>;
+  channelMuted?: boolean[]; channelSolo?: boolean[];
 };
 type Voice = { nodes: AudioNode[]; gain: GainNode; key: string; osc?: OscillatorNode[] };
 
-const WAVES: OscillatorType[] = ["sine", "sawtooth", "square", "triangle"];
+const WAVES: OscillatorType[] = ["sine", "sawtooth", "square", "triangle", "sawtooth"];
+const FILTER_TYPES: BiquadFilterType[] = ["lowpass", "lowpass", "highpass", "bandpass", "notch"];
 const PAD_NAMES = ["Kick", "Snare", "Hat", "Clap", "Perc 1", "Perc 2", "Tom", "Shaker", "FX 1", "FX 2", "Bass", "Lead", "Chord", "Noise", "Pluck", "Fill"];
 
 function peaksFromBuffer(buf: AudioBuffer, n = 160): number[][] {
@@ -60,6 +63,8 @@ export class DemoEngine {
   voices = new Map<string, Voice>();
   padBuf: Array<AudioBuffer | null> = Array(16).fill(null);
   padSrc = new Map<number, AudioBufferSourceNode>();
+  padGain = new Map<number, GainNode>();
+  reversedPads = new Map<number, AudioBuffer>();
   padNames = [...PAD_NAMES]; padLoaded = Array.from({ length: 16 }, (_, i) => i < 4);
   onTelemetry: ((t: Telemetry) => void) | null = null;
   onPadPeaks: ((pad: number, peaks: number[][], name: string) => void) | null = null;
@@ -123,6 +128,8 @@ export class DemoEngine {
     if (p === "filter_cutoff" || p === "filter_resonance") {
       this.filter.frequency.setTargetAtTime(this.cutoffHz(), t, .02);
       this.filter.Q.setTargetAtTime(clamp((this.params.filter_resonance ?? .3) * 14, .5, 18), t, .02);
+    } else if (p === "filter_type") {
+      this.filter.type = FILTER_TYPES[clamp(Math.round(val), 0, 4)];
     } else if (p === "filter_drive") { this.drive.curve = this.driveCurve(val); }
     else if (p === "delay_mix") this.delayMix.gain.setTargetAtTime(val * .7, t, .03);
     else if (p === "delay_feedback") this.delayFb.gain.setTargetAtTime(val * .85, t, .03);
@@ -149,10 +156,16 @@ export class DemoEngine {
     note = clamp(Math.round(note), 0, 127);
     vel = clamp(Number.isFinite(vel) ? vel : 100, 0, 127);
     const ctx = this.ensure(); const key = `${note}`; this.noteOff(note, true);
-    const t = ctx.currentTime; const freq = midiFreq(note) * Math.pow(2, (this.params.master_tune ?? 0) / 12);
+    const t = ctx.currentTime;
+    const model = clamp(Math.round(this.params.synth_engine ?? 0), 0, 9);
+    const pitchMod = this.params.lfo1_pitch ? Math.sin(t * (this.params.lfo1_rate ?? 2) * Math.PI * 2) * (this.params.lfo1_pitch ?? 0) * 0.5 : 0;
+    const freq = midiFreq(note + (this.params.master_tune ?? 0) + pitchMod);
     const g = ctx.createGain(); const pan = ctx.createStereoPanner(); pan.pan.value = this.params.synth_pan ?? 0;
     g.connect(pan); pan.connect(this.synthBus);
-    const lv = clamp((this.params.synth_level ?? .8), 0, 1) * (vel / 127);
+    const velNorm = vel / 127;
+    const velSens = clamp(this.params.vel_sens ?? .8, 0, 1);
+    const velGain = (1 - velSens) + velSens * velNorm;
+    const lv = clamp((this.params.synth_level ?? .8), 0, 1) * velGain;
     const a = Math.max(.002, this.params.amp_attack ?? .01), dec = Math.max(.01, this.params.amp_decay ?? .2);
     const sus = clamp(this.params.amp_sustain ?? .7, 0, 1);
     g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(lv * ((this.params.osc1_level ?? .8) + (this.params.osc2_level ?? .4) + (this.params.sub_level ?? 0) + (this.params.noise_level ?? 0)) * .5, t + a);
@@ -162,13 +175,45 @@ export class DemoEngine {
     try { this.filter.frequency.cancelScheduledValues(t); this.filter.frequency.setValueAtTime(Math.min(16000, this.cutoffHz() + modAmt), t);
       this.filter.frequency.exponentialRampToValueAtTime(Math.max(80, this.cutoffHz()), t + Math.max(.02, a + dec)); } catch { /* noop */ }
     const oscs: OscillatorNode[] = []; const nodes: AudioNode[] = [g, pan];
-    const mk = (wave: number, det: number, level: number, mult = 1) => {
-      if (level <= .001) return; const o = ctx.createOscillator(); o.type = WAVES[clamp(Math.round(wave), 0, 3)]; o.frequency.value = freq * mult;
-      o.detune.value = det; const og = ctx.createGain(); og.gain.value = level; o.connect(og); og.connect(g); o.start(t); oscs.push(o); nodes.push(o, og);
+    const unisonRaw = Math.round(this.params.unison_voices ?? 1);
+    const unison = model === 2 ? Math.max(5, clamp(unisonRaw, 1, 7)) : clamp(unisonRaw, 1, 7);
+    const detuneCents = (this.params.unison_detune ?? .15) * 40 * (model === 2 ? 1.6 : 1);
+    const width = clamp(this.params.unison_width ?? .6, 0, 1);
+    const uniGain = 1 / Math.sqrt(unison);
+    const mk = (wave: number, det: number, level: number, mult = 1, panPos = 0) => {
+      if (level <= .001 || (unison > 1 && panPos !== 0 && width === 0)) return;
+      const o = ctx.createOscillator();
+      const mappedWave = model === 1 || model === 3 ? 3 : clamp(Math.round(wave), 0, 4);
+      o.type = WAVES[mappedWave] ?? "sawtooth";
+      o.frequency.value = freq * mult;
+      o.detune.value = det;
+      const og = ctx.createGain(); og.gain.value = level * uniGain;
+      o.connect(og); og.connect(g); o.start(t); oscs.push(o); nodes.push(o, og);
+      // stereo spread via a per-oscillator panner when unison is used
+      if (unison > 1 && width > 0) {
+        try {
+          og.disconnect(); const p2 = ctx.createStereoPanner(); p2.pan.value = panPos * width * .85;
+          og.connect(p2); p2.connect(g); nodes.push(p2);
+        } catch { og.connect(g); }
+      }
     };
-    mk(this.params.osc1_wave ?? 0, 0, this.params.osc1_level ?? .8);
-    mk(this.params.osc2_wave ?? 1, this.params.osc2_detune_cents ?? 0, this.params.osc2_level ?? .4);
-    mk(0, 0, this.params.sub_level ?? 0, .5);
+    for (let u = 0; u < unison; u++) {
+      const pos = unison > 1 ? (u / (unison - 1)) * 2 - 1 : 0;
+      const det = pos * detuneCents;
+      mk(this.params.osc1_wave ?? 0, det + (this.params.osc2_detune_cents ?? 0) * 0, this.params.osc1_level ?? .8, 1, pos);
+      mk(this.params.osc2_wave ?? 1, det + (this.params.osc2_detune_cents ?? 0), this.params.osc2_level ?? .4, 1, pos);
+      mk(0, det, this.params.sub_level ?? 0, .5, pos);
+    }
+    // FM: a modulation oscillator routed into each carrier's frequency.
+    const fmAmt = clamp(this.params.fm_amount ?? 0, 0, 1) + (model === 4 ? .18 : model === 9 ? .1 : model === 6 ? .06 : 0);
+    if (fmAmt > .01) {
+      const modOsc = ctx.createOscillator(); modOsc.type = "sine";
+      modOsc.frequency.value = freq * clamp(this.params.fm_ratio ?? 2, .25, 8);
+      const modGain = ctx.createGain(); modGain.gain.value = freq * fmAmt * 0.5;
+      modOsc.connect(modGain);
+      oscs.slice(0, Math.max(1, unison)).forEach(o => { try { modGain.connect(o.frequency); } catch { /* noop */ } });
+      modOsc.start(t); oscs.push(modOsc); nodes.push(modOsc, modGain);
+    }
     if ((this.params.noise_level ?? 0) > .001) { const s = ctx.createBufferSource(); s.buffer = this.noiseBuffer(); s.loop = true;
       const ng = ctx.createGain(); ng.gain.value = this.params.noise_level; s.connect(ng); ng.connect(g); s.start(t); nodes.push(s as unknown as AudioNode, ng); (oscs as unknown[]).push(s); }
     this.voices.set(key, { nodes, gain: g, key, osc: oscs });
@@ -194,13 +239,51 @@ export class DemoEngine {
     const velocity = clamp(Number.isFinite(vel) ? vel : 100, 0, 127);
     this.releasePad(pad, true);
     if (this.padBuf[pad]) {
-      const src = ctx.createBufferSource(); src.buffer = this.padBuf[pad];
-      const pitch = this.params.sample_pitch ?? 0; src.playbackRate.value = Math.pow(2, pitch / 12);
-      const g = ctx.createGain(); const pan = ctx.createStereoPanner();
-      g.gain.value = clamp((this.params.sample_gain ?? .9) * velocity / 127, 0, 1.2); pan.pan.value = this.params.sample_pan ?? 0;
-      src.connect(g); g.connect(pan); pan.connect(this.master); src.start(t, clamp(this.params.sample_start ?? 0, 0, .9) * this.padBuf[pad].duration);
-      const mode = Math.round(this.params.sample_mode ?? 0); if (mode === 2) src.loop = true;
-      this.padSrc.set(pad, src); src.onended = () => { if (this.padSrc.get(pad) === src) this.padSrc.delete(pad); }; return;
+      const src = ctx.createBufferSource();
+      const mode = Math.round(this.params.sample_mode ?? 0);
+      if (mode === 3) {
+        let rev = this.reversedPads.get(pad);
+        if (!rev) {
+          const orig = this.padBuf[pad]; const rb = ctx.createBuffer(orig.numberOfChannels, orig.length, orig.sampleRate);
+          for (let c = 0; c < orig.numberOfChannels; c++) { const a = orig.getChannelData(c); const b = rb.getChannelData(c); for (let i = 0; i < a.length; i++) b[i] = a[a.length - 1 - i]; }
+          rev = rb; this.reversedPads.set(pad, rev);
+        }
+        src.buffer = rev;
+      } else src.buffer = this.padBuf[pad];
+      const pitch = (this.params.sample_pitch ?? 0) + (this.params.sample_fine_cents ?? 0) / 100;
+      src.playbackRate.value = Math.pow(2, pitch / 12);
+      const velSens = clamp(this.params.sample_vel_sens ?? 1, 0, 1);
+      const velGain = (1 - velSens) + velSens * velocity / 127;
+      const peak = clamp((this.params.sample_gain ?? .9) * velGain, 0, 1.2);
+      const a = Math.max(.002, this.params.sample_attack ?? 0), d = Math.max(.002, this.params.sample_decay ?? .1);
+      const sus = clamp(this.params.sample_sustain ?? 1, 0, 1);
+      const g = ctx.createGain(); const pan = ctx.createStereoPanner(); pan.pan.value = this.params.sample_pan ?? 0;
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(peak, t + a);
+      g.gain.linearRampToValueAtTime(Math.max(.0001, peak * sus), t + a + d);
+      let tail: AudioNode = src;
+      const fcut = clamp(this.params.sample_filter_cutoff ?? 1, 0, 1);
+      const freso = clamp(this.params.sample_filter_reso ?? 0, 0, 1);
+      if (fcut < .999 || freso > .001) {
+        const bq = ctx.createBiquadFilter(); bq.type = "lowpass";
+        bq.frequency.value = clamp(20 * Math.pow(1000, fcut), 20, ctx.sampleRate * .45);
+        bq.Q.value = 0.5 + freso * freso * 20;
+        src.connect(bq); tail = bq;
+      }
+      tail.connect(g); g.connect(pan); pan.connect(this.master);
+      const buf = src.buffer;
+      const startFrac = clamp(this.params.sample_start ?? 0, 0, .98);
+      const endFrac = clamp(this.params.sample_end ?? 1, .02, 1);
+      const loopStart = clamp(this.params.sample_loop_start ?? 0, 0, .98);
+      const loopEnd = clamp(this.params.sample_loop_end ?? 1, .02, 1);
+      src.start(t, startFrac * buf.duration, Math.max(.01, (endFrac - startFrac) * buf.duration));
+      if (mode === 1 || mode === 2 || mode === 4) {
+        src.loop = true;
+        src.loopStart = loopStart * buf.duration;
+        src.loopEnd = Math.max(loopStart * buf.duration + .01, loopEnd * buf.duration);
+      }
+      this.padSrc.set(pad, src); this.padGain.set(pad, g);
+      src.onended = () => { if (this.padSrc.get(pad) === src) { this.padSrc.delete(pad); this.padGain.delete(pad); } };
+      return;
     }
     // synthesized fallback per pad class
     const g = ctx.createGain(); g.connect(this.master); const v = velocity / 127;
@@ -224,7 +307,19 @@ export class DemoEngine {
   }
   releasePad(pad: number, instant = false) {
     if (!Number.isInteger(pad) || pad < 0 || pad >= 16) return;
-    const s = this.padSrc.get(pad); if (s) { try { instant ? s.stop() : s.stop(this.ctx!.currentTime + .05); } catch { /* noop */ } this.padSrc.delete(pad); }
+    const s = this.padSrc.get(pad); if (!s) return;
+    const mode = Math.round(this.params.sample_mode ?? 0);
+    const g = this.padGain.get(pad);
+    if (mode === 0 && !instant) return; // one-shot ignores key-up
+    const t = this.ctx!.currentTime;
+    if (g) {
+      const rel = instant ? .01 : Math.max(.005, this.params.sample_release ?? .1);
+      try { g.gain.cancelScheduledValues(t); g.gain.setTargetAtTime(0, t, rel / 3); } catch { /* noop */ }
+      try { s.stop(t + rel + .03); } catch { /* noop */ }
+    } else {
+      try { instant ? s.stop() : s.stop(this.ctx!.currentTime + .05); } catch { /* noop */ }
+    }
+    this.padSrc.delete(pad); this.padGain.delete(pad);
   }
   async decodeFile(file: File) {
     const ctx = this.ensure(); const ab = await file.arrayBuffer(); const buf = await ctx.decodeAudioData(ab.slice(0)); return buf;
@@ -238,6 +333,7 @@ export class DemoEngine {
     if (!Number.isInteger(pad) || pad < 0 || pad >= 16) return;
     this.releasePad(pad, true);
     this.padBuf[pad] = null;
+    this.reversedPads.delete(pad);
     this.padNames[pad] = PAD_NAMES[pad];
     this.padLoaded[pad] = false;
     if (this.resample?.pad === pad) this.finishResample(false);
@@ -276,18 +372,31 @@ export class DemoEngine {
           const seq = this.getSeq?.();
           const len = clamp(seq?.length || 16, 1, 64);
           if (seq?.enabled && step < len) {
+            const anySolo = seq.channelSolo?.some(Boolean) ?? false;
             seq.channels.forEach((ch, ci) => {
               const st = ch.steps[step]; if (!st?.active) return;
+              if (seq.channelMuted?.[ci]) return;
+              if (anySolo && !seq.channelSolo?.[ci]) return;
               const prob = typeof st.probability === "number" ? st.probability : 1;
               if (prob < 1 && (prob <= 0 || Math.random() > prob)) return;
-              if (ch.source === "synth") {
-                const note = clamp(Math.round(st.note || 60), 0, 127);
-                const vel = clamp(Math.round(st.velocity || 100), 0, 127);
-                this.noteOn(note, vel);
-                window.setTimeout(() => { if (gen === this.playGen) this.noteOff(note); }, spb * 700);
-              } else {
-                const m = /^pad:(\d+)$/.exec(ch.source);
-                this.triggerPad(m ? Number(m[1]) : ci, st.velocity || 100);
+              const ratchet = clamp(Math.round(st.ratchet ?? 1), 1, 4);
+              const gate = clamp(st.gate ?? 1, 0.1, 2);
+              const vel = clamp(Math.round((st.velocity || 100) + (st.accent ? 24 : 0)), 0, 127);
+              const note = clamp(Math.round(st.note || 60), 0, 127);
+              for (let r = 0; r < ratchet; r++) {
+                const subDelay = delayMs + (r * spb * 1000) / ratchet;
+                const hitLen = Math.max(15, (spb * 1000 * 0.9 * gate) / ratchet);
+                window.setTimeout(() => {
+                  if (!this.playing || gen !== this.playGen) return;
+                  if (ch.source === "synth") {
+                    this.noteOn(note, vel);
+                    window.setTimeout(() => { if (gen === this.playGen) this.noteOff(note); }, hitLen);
+                  } else {
+                    const m = /^pad:(\d+)$/.exec(ch.source);
+                    this.triggerPad(m ? Number(m[1]) : ci, vel);
+                    window.setTimeout(() => { const p = m ? Number(m[1]) : ci; this.releasePad(p); }, hitLen);
+                  }
+                }, subDelay);
               }
             });
             this.emitTelemetry(step);
@@ -329,7 +438,7 @@ export class DemoEngine {
       cpu: this.playing ? .12 + Math.min(.3, this.voices.size * .015) : .02, voices: this.voices.size + this.padSrc.size,
       looperStates: this.loopers.map(l => l.state), looperPhase: this.loopers.map(l => l.phase),
       currentStep: seq?.enabled && this.playing && step16 >= 0 ? step16 : -1, resamplingPad: this.resamplingPad, selectedPad: this.selectedPad,
-      activeNotes, padActiveMask, padLoaded: [...this.padLoaded], });
+      activeNotes, padActiveMask, padLoaded: [...this.padLoaded] });
   }
   startTelemetry() { if (!this.teleTimer) { this.ensure(); this.teleTimer = window.setInterval(() => this.emitTelemetry(), 33); } }
 
@@ -617,7 +726,7 @@ export class DemoEngine {
   panic() {
     [...this.voices.keys()].forEach(k => this.noteOff(Number(k), true));
     this.padSrc.forEach(s => { try { s.stop(); } catch { /* noop */ } });
-    this.padSrc.clear();
+    this.padSrc.clear(); this.padGain.clear(); this.reversedPads.clear();
     if (this.resample) this.finishResample(false);
   }
 }
