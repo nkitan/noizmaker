@@ -60,6 +60,8 @@ impl Looper {
         tr.pos = 0;
         tr.state = LoopState::Recording;
         tr.snap_done = false;
+        tr.has_undo = false;
+        tr.undo_len = 0;
     }
 
     pub fn action(&mut self, track: usize, act: LooperAction, bpm: f32) {
@@ -130,6 +132,9 @@ impl Looper {
                 for s in tr.buffer.iter_mut() {
                     *s = 0.0;
                 }
+                for s in tr.undo.iter_mut() {
+                    *s = 0.0;
+                }
             }
             LooperAction::Undo => {
                 if tr.has_undo && tr.undo_len > 0 {
@@ -139,6 +144,11 @@ impl Looper {
                     tr.undo_len = 0;
                     tr.has_undo = false;
                     tr.snap_done = false;
+                    if tr.len_frames > 0 {
+                        tr.pos %= tr.len_frames;
+                    } else {
+                        tr.pos = 0;
+                    }
                     if tr.state == LoopState::Overdubbing {
                         tr.state = LoopState::Playing;
                     }
@@ -228,5 +238,93 @@ impl Looper {
             }
             _ => (0.0, 0.0),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn recorded_looper() -> Looper {
+        let mut l = Looper::new(100.0, 4000);
+        l.action(0, LooperAction::ArmRecord, 60.0);
+        l.start_armed(60.0);
+        // 100 Hz, 60 bpm => 1 beat = 100 frames, 4 bars = 1600 frames.
+        assert_eq!(l.tracks[0].len_frames, 1600);
+        for i in 0..10 {
+            let _ = l.tick(0, 0.25, -0.25, 2);
+            let _ = i;
+        }
+        l.action(0, LooperAction::Play, 60.0);
+        assert_eq!(l.tracks[0].state, LoopState::Playing);
+        l
+    }
+
+    #[test]
+    fn overdub_undo_restores_snapshot_and_playhead() {
+        let mut l = recorded_looper();
+        let original = l.tracks[0].buffer[..4].to_vec();
+        l.action(0, LooperAction::Overdub, 60.0);
+        assert_eq!(l.tracks[0].state, LoopState::Overdubbing);
+        let _ = l.tick(0, 0.9, 0.9, 2);
+        assert!(l.tracks[0].has_undo);
+        assert_eq!(l.tracks[0].undo_len, 1600);
+        assert_ne!(l.tracks[0].buffer[..4], original[..]);
+        l.action(0, LooperAction::Undo, 60.0);
+        assert_eq!(l.tracks[0].state, LoopState::Playing);
+        assert!(!l.tracks[0].has_undo);
+        assert_eq!(l.tracks[0].len_frames, 1600);
+        assert_eq!(l.tracks[0].buffer[..4], original[..]);
+        assert!(l.tracks[0].pos < l.tracks[0].len_frames);
+    }
+
+    #[test]
+    fn clear_resets_buffers_and_undo_state() {
+        let mut l = recorded_looper();
+        l.action(0, LooperAction::Overdub, 60.0);
+        let _ = l.tick(0, 0.8, 0.8, 2);
+        l.action(0, LooperAction::Clear, 60.0);
+        let tr = &l.tracks[0];
+        assert_eq!(tr.state, LoopState::Empty);
+        assert_eq!(tr.len_frames, 0);
+        assert!(!tr.has_undo);
+        assert!(tr.buffer.iter().all(|&x| x == 0.0));
+        assert!(tr.undo.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn new_recording_invalidates_previous_undo() {
+        let mut l = recorded_looper();
+        l.action(0, LooperAction::Overdub, 60.0);
+        let _ = l.tick(0, 0.8, 0.8, 2);
+        assert!(l.tracks[0].has_undo);
+        l.action(0, LooperAction::ArmRecord, 60.0);
+        l.start_armed(60.0);
+        assert_eq!(l.tracks[0].state, LoopState::Recording);
+        assert!(!l.tracks[0].has_undo);
+        assert_eq!(l.tracks[0].undo_len, 0);
+    }
+
+    #[test]
+    fn muted_overdub_and_stop_transitions() {
+        let mut l = recorded_looper();
+        l.action(0, LooperAction::Mute, 60.0);
+        assert_eq!(l.tracks[0].state, LoopState::Muted);
+        l.action(0, LooperAction::Overdub, 60.0);
+        assert_eq!(l.tracks[0].state, LoopState::Overdubbing);
+        l.action(0, LooperAction::Stop, 60.0);
+        assert_eq!(l.tracks[0].state, LoopState::Muted);
+        assert_eq!(l.tracks[0].muted_from, LoopState::Playing);
+        assert_eq!(l.tracks[0].pos, 0);
+        l.action(0, LooperAction::Play, 60.0);
+        assert_eq!(l.tracks[0].state, LoopState::Playing);
+    }
+
+    #[test]
+    fn out_of_range_track_is_ignored() {
+        let mut l = Looper::new(100.0, 400);
+        l.action(99, LooperAction::ArmRecord, 60.0);
+        l.action(99, LooperAction::Clear, 60.0);
+        assert_eq!(l.tracks[0].state, LoopState::Empty);
     }
 }
