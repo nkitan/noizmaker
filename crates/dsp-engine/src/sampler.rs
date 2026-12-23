@@ -71,7 +71,7 @@ impl Sampler {
     }
 
     pub fn frames(&self, pad: usize) -> usize {
-        self.pads[pad].buffer.len() / 2
+        self.pads.get(pad).map(|p| p.buffer.len() / 2).unwrap_or(0)
     }
 
     pub fn active_mask(&self) -> u16 {
@@ -89,7 +89,9 @@ impl Sampler {
         if len < 1.0 {
             return (0.0, 0.0);
         }
-        let s = (self.pads[pad].start.clamp(0.0, 1.0) * len).floor();
+        let s = (self.pads[pad].start.clamp(0.0, 1.0) * len)
+            .floor()
+            .min(len - 1.0);
         let mut e = (self.pads[pad].end.clamp(0.0, 1.0) * len).floor();
         if e <= s {
             e = len;
@@ -126,7 +128,7 @@ impl Sampler {
         p.active = true;
         p.held = true;
         p.releasing = false;
-        p.vel_gain = (velocity as f32 / 127.0).max(0.0);
+        p.vel_gain = (velocity as f32 / 127.0).clamp(0.0, 1.0);
     }
 
     pub fn release(&mut self, pad: usize) {
@@ -135,11 +137,13 @@ impl Sampler {
         }
         let p = &mut self.pads[pad];
         p.held = false;
-        if p.mode == 1 || p.mode == 3 {
-            p.releasing = true;
-        } // Gate/Reverse gate off -> release
-          // OneShot/Loop ignore release except env continues; Loop releases too (below)
-        if p.mode == 2 {
+        if !p.active {
+            p.releasing = false;
+            return;
+        }
+        // Gate/Loop/Reverse enter release when the key is lifted; OneShot
+        // ignores key-up and runs to the end of the sample.
+        if p.mode == 1 || p.mode == 2 || p.mode == 3 {
             p.releasing = true;
         }
     }
@@ -289,5 +293,77 @@ impl Sampler {
             }
         }
         (l, r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn loaded_sampler(mode: u32) -> Sampler {
+        let mut s = Sampler::new();
+        s.pads[0].buffer = Arc::new(vec![0.25f32; 20]);
+        s.pads[0].mode = mode;
+        s
+    }
+
+    #[test]
+    fn release_semantics_per_mode() {
+        // OneShot ignores key-up.
+        let mut s = loaded_sampler(0);
+        s.trigger(0, 100, 1.0);
+        s.release(0);
+        assert!(s.pads[0].active);
+        assert!(!s.pads[0].held);
+        assert!(!s.pads[0].releasing);
+
+        for mode in [1u32, 2, 3] {
+            let mut s = loaded_sampler(mode);
+            s.trigger(0, 100, 1.0);
+            assert!(s.pads[0].held);
+            s.release(0);
+            assert!(!s.pads[0].held);
+            assert!(s.pads[0].releasing, "mode {mode} should release");
+        }
+    }
+
+    #[test]
+    fn release_ignores_inactive_pad() {
+        let mut s = Sampler::new();
+        s.release(0);
+        assert!(!s.pads[0].active);
+        assert!(!s.pads[0].releasing);
+        s.release(99);
+    }
+
+    #[test]
+    fn region_never_empty_when_end_before_start() {
+        let mut s = loaded_sampler(0);
+        s.pads[0].start = 1.0;
+        s.pads[0].end = 1.0;
+        let (rs, re) = s.region(0);
+        assert!(re > rs, "region {rs}..{re}");
+        s.trigger(0, 127, 1.0);
+        assert!(s.pads[0].pos >= rs && s.pads[0].pos < re);
+    }
+
+    #[test]
+    fn trigger_ignores_empty_and_invalid_pads() {
+        let mut s = Sampler::new();
+        s.trigger(0, 127, 1.0);
+        assert!(!s.pads[0].active);
+        s.trigger(99, 127, 1.0);
+        assert_eq!(s.active_mask(), 0);
+    }
+
+    #[test]
+    fn velocity_is_clamped_and_trailing_odd_sample_ignored() {
+        let mut s = Sampler::new();
+        s.pads[0].buffer = Arc::new(vec![0.1f32; 10]); // 4 frames + trailing
+        s.trigger(0, 255, 1.0);
+        assert_eq!(s.pads[0].vel_gain, 1.0);
+        assert_eq!(s.frames(0), 5);
+        let out = s.tick(44100.0);
+        assert!(out.0.is_finite() && out.1.is_finite());
     }
 }
