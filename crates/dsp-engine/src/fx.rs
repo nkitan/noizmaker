@@ -34,7 +34,7 @@ impl Fx {
         let aps: [[Vec<f32>; 4]; 2] = std::array::from_fn(|_| {
             std::array::from_fn(|i| vec![0.0; ((AP_BASE[i] as f32 * scale) as usize).max(1)])
         });
-        let max_delay = (sr * 4.0) as usize; // 4 s lines (time param clamps below this)
+        let max_delay = ((sr * 4.0) as usize).max(256); // 4 s lines (min guard for tiny rates)
         Self {
             sr,
             ch_l: vec![0.0; 16384],
@@ -55,6 +55,9 @@ impl Fx {
     }
 
     fn read_lin(buf: &[f32], pos: f32) -> f32 {
+        if buf.is_empty() {
+            return 0.0;
+        }
         let n = buf.len() as f32;
         let p = pos.rem_euclid(n);
         let i = p.floor() as usize;
@@ -94,23 +97,18 @@ impl Fx {
         let size = p[30].clamp(0.0, 1.0);
         let rfb = 0.70 + 0.25 * size;
         let damp = 0.2 + 0.1 * (1.0 - size);
-        let (rl, rr) = self.reverb_chan(inp_l, 0, rfb, damp);
-        let (rl2, rr2) = self.reverb_chan(inp_r, 1, rfb, damp);
+        let rv_l = self.reverb_chan(inp_l, 0, rfb, damp);
+        let rv_r = self.reverb_chan(inp_r, 1, rfb, damp);
         let rmix = p[31].clamp(0.0, 1.0);
 
-        let out_l = inp_l * (1.0 - 0.25 * cmix)
-            + cl * cmix
-            + tap_l * dmix * 0.8
-            + rl * rfb * rmix * 0.6
-            + rl2 * 0.0;
+        let out_l =
+            inp_l * (1.0 - 0.25 * cmix) + cl * cmix + tap_l * dmix * 0.8 + rv_l * rfb * rmix * 0.6;
         let out_r =
-            inp_r * (1.0 - 0.25 * cmix) + cr * cmix + tap_r * dmix * 0.8 + rr2 * rfb * rmix * 0.6;
-        // rl is L reverb; rr naming: reverb_chan returns (out,_) second unused handled inside
-        let _ = rr;
+            inp_r * (1.0 - 0.25 * cmix) + cr * cmix + tap_r * dmix * 0.8 + rv_r * rfb * rmix * 0.6;
         (out_l, out_r)
     }
 
-    fn reverb_chan(&mut self, input: f32, ch: usize, fb: f32, damp: f32) -> (f32, f32) {
+    fn reverb_chan(&mut self, input: f32, ch: usize, fb: f32, damp: f32) -> f32 {
         let mut sum = 0.0f32;
         for i in 0..8 {
             let idx = self.comb_idx[ch][i];
@@ -130,7 +128,7 @@ impl Fx {
             self.ap_idx[ch][i] = (idx + 1) % self.aps[ch][i].len();
             v = bufout - nv;
         }
-        (v, v)
+        v
     }
 }
 
@@ -140,5 +138,51 @@ pub fn soft_limit(x: f32) -> f32 {
         x
     } else {
         x.signum() * (0.9 + 0.1 * (1.0 - (-(a - 0.9) / 0.1).exp()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiny_sample_rate_does_not_panic() {
+        let mut fx = Fx::new(0.1);
+        let p = [0.0f32; 45];
+        let out = fx.tick(0.5, 0.5, &p, 120.0);
+        assert!(out.0.is_finite() && out.1.is_finite());
+    }
+
+    #[test]
+    fn read_lin_handles_empty_buffer() {
+        assert_eq!(Fx::read_lin(&[], 3.0), 0.0);
+    }
+
+    #[test]
+    fn reverb_stays_stereo_separate() {
+        let mut fx = Fx::new(44100.0);
+        let mut p = [0.0f32; 45];
+        p[30] = 0.5; // size
+        p[31] = 1.0; // reverb mix
+        let first = fx.tick(1.0, 0.0, &p, 120.0);
+        assert!(first.0.is_finite() && first.1.is_finite());
+        let mut saw_l_tail = false;
+        for _ in 0..2000 {
+            let (l, r) = fx.tick(0.0, 0.0, &p, 120.0);
+            if l.abs() > 1e-4 {
+                saw_l_tail = true;
+            }
+            assert!(r.abs() < 1e-6, "right channel leaked left reverb: {r}");
+        }
+        assert!(saw_l_tail, "left reverb produced no tail");
+    }
+
+    #[test]
+    fn soft_limit_is_bounded_and_preserves_small_signals() {
+        assert_eq!(soft_limit(0.5), 0.5);
+        assert!(soft_limit(1.0).abs() <= 1.01);
+        let last = soft_limit(1e6);
+        assert!(last.is_finite() && (last - 1.0).abs() < 0.001);
+        assert!(soft_limit(f32::NAN).is_nan());
     }
 }
