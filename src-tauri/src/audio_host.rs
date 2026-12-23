@@ -12,7 +12,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, SampleFormat, StreamConfig};
 use protocol::{AudioCommand, Project, TelemetryFrame};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 #[derive(Clone)]
@@ -45,6 +45,10 @@ pub enum EngineRequest {
     },
 }
 
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub struct MasterRecorder {
     pub active: AtomicBool,
     pub buf: Mutex<Vec<f32>>,
@@ -57,14 +61,19 @@ impl MasterRecorder {
         }
     }
     pub fn start(&self, sample_rate: f32) {
-        let mut b = self.buf.lock().unwrap();
+        let mut b = lock(&self.buf);
         b.clear();
-        b.reserve((sample_rate as usize) * 2 * 120);
+        let frames = if sample_rate.is_finite() && sample_rate > 0.0 {
+            (sample_rate as usize).min(192_000) * 2 * 120
+        } else {
+            0
+        };
+        b.reserve(frames);
         self.active.store(true, Ordering::Relaxed);
     }
     pub fn stop_take(&self) -> Vec<f32> {
         self.active.store(false, Ordering::Relaxed);
-        std::mem::take(&mut *self.buf.lock().unwrap())
+        std::mem::take(&mut *lock(&self.buf))
     }
     pub fn is_recording(&self) -> bool {
         self.active.load(Ordering::Relaxed)
@@ -77,7 +86,9 @@ enum HostCtl {
         telemetry: rtrb::Producer<TelemetryFrame>,
         reply: mpsc::Sender<Result<StartInfo, String>>,
     },
-    Stop,
+    Stop {
+        reply: mpsc::Sender<()>,
+    },
 }
 struct StartInfo {
     fwd_tx: mpsc::Sender<EngineRequest>,
@@ -101,15 +112,15 @@ pub struct AudioHostHandle {
 }
 
 impl AudioHostHandle {
-    pub fn spawn() -> Arc<Self> {
+    pub fn spawn() -> Result<Arc<Self>, String> {
         let (ctl_tx, ctl_rx) = mpsc::channel::<HostCtl>();
         let recorder = Arc::new(MasterRecorder::new());
         let rec_host = recorder.clone();
         std::thread::Builder::new()
             .name("audio-host".into())
             .spawn(move || host_thread(ctl_rx, rec_host))
-            .expect("spawn audio-host thread");
-        Arc::new(Self {
+            .map_err(|e| format!("spawn audio-host thread: {e}"))?;
+        Ok(Arc::new(Self {
             ctl_tx,
             inner: Mutex::new(HandleInner {
                 fwd_tx: None,
@@ -118,7 +129,7 @@ impl AudioHostHandle {
                 buffer_size: 1024,
             }),
             recorder,
-        })
+        }))
     }
 
     pub fn start(
@@ -138,7 +149,7 @@ impl AudioHostHandle {
         let info = rx
             .recv()
             .map_err(|_| "audio-host died during start".to_string())??;
-        let mut g = self.inner.lock().unwrap();
+        let mut g = lock(&self.inner);
         g.fwd_tx = Some(info.fwd_tx);
         g.sample_rate = info.sample_rate;
         g.device_name = info.device_name;
@@ -146,33 +157,34 @@ impl AudioHostHandle {
         Ok(())
     }
     pub fn stop(&self) {
-        let _ = self.ctl_tx.send(HostCtl::Stop);
-        // give the host thread a moment to drop the stream before restart
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        if let Ok(mut g) = self.inner.lock() {
-            g.fwd_tx = None;
+        let (reply, rx) = mpsc::channel();
+        let stopped = self
+            .ctl_tx
+            .send(HostCtl::Stop { reply })
+            .map_err(|_| "audio-host thread gone".to_string())
+            .and_then(|_| {
+                rx.recv_timeout(std::time::Duration::from_secs(2))
+                    .map_err(|_| "audio-host stop timeout".to_string())
+            });
+        if let Err(e) = stopped {
+            eprintln!("[audio] {e}");
         }
+        lock(&self.inner).fwd_tx = None;
     }
     pub fn is_running(&self) -> bool {
-        self.inner
-            .lock()
-            .map(|g| g.fwd_tx.is_some())
-            .unwrap_or(false)
+        lock(&self.inner).fwd_tx.is_some()
     }
     pub fn sample_rate(&self) -> f32 {
-        self.inner.lock().map(|g| g.sample_rate).unwrap_or(48000.0)
+        lock(&self.inner).sample_rate
     }
     pub fn buffer_size(&self) -> u32 {
-        self.inner.lock().map(|g| g.buffer_size).unwrap_or(1024)
+        lock(&self.inner).buffer_size
     }
     pub fn device_name(&self) -> String {
-        self.inner
-            .lock()
-            .map(|g| g.device_name.clone())
-            .unwrap_or_default()
+        lock(&self.inner).device_name.clone()
     }
     fn fwd(&self) -> Option<mpsc::Sender<EngineRequest>> {
-        self.inner.lock().ok().and_then(|g| g.fwd_tx.clone())
+        lock(&self.inner).fwd_tx.clone()
     }
     pub fn send_cmd(&self, cmd: AudioCommand) {
         if let Some(tx) = self.fwd() {
@@ -215,8 +227,9 @@ fn host_thread(ctl_rx: mpsc::Receiver<HostCtl>, recorder: Arc<MasterRecorder>) {
     let mut _live: Option<cpal::Stream> = None;
     while let Ok(msg) = ctl_rx.recv() {
         match msg {
-            HostCtl::Stop => {
+            HostCtl::Stop { reply } => {
                 _live = None;
+                let _ = reply.send(());
             }
             HostCtl::Start {
                 settings,
@@ -224,7 +237,7 @@ fn host_thread(ctl_rx: mpsc::Receiver<HostCtl>, recorder: Arc<MasterRecorder>) {
                 reply,
             } => {
                 _live = None;
-                let out = build_stream(settings, telemetry, recorder.clone(), &reply);
+                let out = build_stream(settings, telemetry, recorder.clone());
                 match out {
                     Ok((stream, info)) => {
                         _live = Some(stream);
@@ -239,6 +252,12 @@ fn host_thread(ctl_rx: mpsc::Receiver<HostCtl>, recorder: Arc<MasterRecorder>) {
     }
 }
 
+fn pick_buffer_size(want: u32, floor: u32, min: u32, max: u32) -> u32 {
+    let lower = min.max(32);
+    let upper = max.max(lower);
+    want.max(floor).max(lower).min(upper)
+}
+
 fn negotiate(
     device: &cpal::Device,
     want_sr: u32,
@@ -251,7 +270,8 @@ fn negotiate(
         .supported_output_configs()
         .map_err(|e| e.to_string())?
     {
-        let (mn, mx) = (r.min_sample_rate().0, r.max_sample_rate().0);
+        let (rmin, rmax) = (r.min_sample_rate().0, r.max_sample_rate().0);
+        let (mn, mx) = (rmin.min(rmax), rmin.max(rmax));
         let rate_diff = if want_sr < mn {
             (mn - want_sr) as i64
         } else if want_sr > mx {
@@ -277,12 +297,18 @@ fn negotiate(
         let d = device.default_output_config().map_err(|e| e.to_string())?;
         let fmt = d.sample_format();
         let mut cfg = d.config();
-        cfg.sample_rate = cpal::SampleRate(want_sr);
-        cfg.buffer_size = BufferSize::Fixed(want_buf.max(256));
+        cfg.sample_rate = cpal::SampleRate(want_sr.max(1));
+        cfg.buffer_size = if want_buf == 0 {
+            BufferSize::Default
+        } else {
+            BufferSize::Fixed(want_buf.clamp(64, 8192))
+        };
         return Ok((cfg, fmt));
     };
     let format = range.sample_format();
-    let sr = want_sr.clamp(range.min_sample_rate().0, range.max_sample_rate().0);
+    let (rmin, rmax) = (range.min_sample_rate().0, range.max_sample_rate().0);
+    let (lo_sr, hi_sr) = (rmin.min(rmax), rmin.max(rmax));
+    let sr = want_sr.clamp(lo_sr, hi_sr);
     let buffer = match range.buffer_size() {
         cpal::SupportedBufferSize::Range { min, max } => {
             // Linux ALSA (incl. PipeWire's plugin) busy-polls/xruns with tiny
@@ -297,8 +323,7 @@ fn negotiate(
             } else {
                 32
             };
-            let buf = want_buf.max(floor).clamp((*min).max(32), (*max).max(*min));
-            BufferSize::Fixed(buf)
+            BufferSize::Fixed(pick_buffer_size(want_buf, floor, *min, *max))
         }
         cpal::SupportedBufferSize::Unknown => BufferSize::Default,
     };
@@ -319,6 +344,12 @@ where
     T: cpal::SizedSample + cpal::FromSample<f32> + Copy + Default,
 {
     let channels = config.channels as usize;
+    if channels == 0 {
+        return Err("output config has 0 channels".into());
+    }
+    if config.sample_rate.0 == 0 {
+        return Err("output config has sample rate 0".into());
+    }
     let sample_rate = config.sample_rate.0 as f32;
     let mut scratch: Vec<f32> = vec![0.0; 65536];
     let mut err_count: u32 = 0;
@@ -342,26 +373,40 @@ where
                         }
                     }
                 }
-                let frames = data.len() / channels.max(1);
-                if scratch.len() < frames * 2 {
-                    data.fill(T::default());
+                let total_frames = data.len() / channels;
+                if total_frames == 0 {
                     return;
                 }
-                engine.process_block(&mut scratch[..frames * 2]);
+                // Process in scratch-sized chunks so oversized device buffers
+                // are rendered completely instead of silently dropped.
+                let max_frames = (scratch.len() / 2).max(1);
+                let mut offset = 0usize;
+                let mut rendered = 0usize;
+                while offset < total_frames {
+                    let frames = (total_frames - offset).min(max_frames);
+                    let buf = &mut scratch[..frames * 2];
+                    engine.process_block(buf);
+                    if recorder.active.load(Ordering::Relaxed) {
+                        if let Ok(mut b) = recorder.buf.try_lock() {
+                            b.extend_from_slice(buf);
+                        }
+                    }
+                    for i in 0..frames {
+                        let out_i = (offset + i) * channels;
+                        for ch in 0..channels {
+                            data[out_i + ch] = T::from_sample(buf[i * 2 + ch.min(1)]);
+                        }
+                    }
+                    rendered += frames;
+                    offset += frames;
+                }
+                for x in &mut data[total_frames * channels..] {
+                    *x = T::default();
+                }
                 let el = t0.elapsed().as_secs_f32();
-                let block_dur = frames as f32 / sample_rate.max(1.0);
+                let block_dur = rendered as f32 / sample_rate.max(1.0);
                 engine.set_cpu_load(if block_dur > 0.0 { el / block_dur } else { 0.0 });
                 let _ = tel_tx.push(engine.telemetry());
-                if recorder.active.load(Ordering::Relaxed) {
-                    if let Ok(mut b) = recorder.buf.try_lock() {
-                        b.extend_from_slice(&scratch[..frames * 2]);
-                    }
-                }
-                for i in 0..frames {
-                    for ch in 0..channels {
-                        data[i * channels + ch] = T::from_sample(scratch[i * 2 + ch.min(1)]);
-                    }
-                }
             },
             move |e| {
                 err_count += 1;
@@ -378,7 +423,6 @@ fn build_stream(
     settings: AudioSettings,
     tel_tx: rtrb::Producer<TelemetryFrame>,
     recorder: Arc<MasterRecorder>,
-    _fwd_reply: &mpsc::Sender<Result<StartInfo, String>>,
 ) -> Result<(cpal::Stream, StartInfo), String> {
     let device = pick_device(&settings.device).ok_or("no audio output device")?;
     let device_name = device.name().unwrap_or_else(|_| "default".into());
@@ -391,19 +435,6 @@ fn build_stream(
     let sample_rate = config.sample_rate.0 as f32;
 
     let (ring_tx, ring_rx) = rtrb::RingBuffer::<EngineRequest>::new(8192);
-    let (fwd_tx, fwd_rx) = mpsc::channel::<EngineRequest>();
-    std::thread::Builder::new()
-        .name("engine-forwarder".into())
-        .spawn(move || {
-            let mut ring_tx = ring_tx;
-            while let Ok(req) = fwd_rx.recv() {
-                if ring_tx.push(req).is_err() {
-                    break;
-                }
-            }
-        })
-        .map_err(|e| e.to_string())?;
-
     let engine = dsp_engine::MasterEngine::new(sample_rate);
     let stream = match format {
         SampleFormat::F32 => {
@@ -435,6 +466,18 @@ fn build_stream(
         _ => return Err(format!("unsupported output format {format:?}")),
     }?;
     stream.play().map_err(|e| e.to_string())?;
+    let (fwd_tx, fwd_rx) = mpsc::channel::<EngineRequest>();
+    std::thread::Builder::new()
+        .name("engine-forwarder".into())
+        .spawn(move || {
+            let mut ring_tx = ring_tx;
+            while let Ok(req) = fwd_rx.recv() {
+                if ring_tx.push(req).is_err() {
+                    break;
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
     let buffer_size = match config.buffer_size {
         BufferSize::Fixed(n) => n,
         BufferSize::Default => 0,
@@ -477,4 +520,36 @@ fn pick_device(want: &Option<String>) -> Option<cpal::Device> {
         }
     }
     host.default_output_device()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_buffer_size_handles_degenerate_ranges() {
+        assert_eq!(pick_buffer_size(128, 1024, 256, 2048), 1024);
+        assert_eq!(pick_buffer_size(4096, 512, 256, 2048), 2048);
+        assert_eq!(pick_buffer_size(64, 32, 0, 0), 32);
+        assert_eq!(pick_buffer_size(64, 32, 128, 64), 128);
+        assert_eq!(pick_buffer_size(64, 32, 1024, 512), 1024);
+    }
+
+    #[test]
+    fn recorder_start_stop_and_poison_recovery() {
+        let rec = MasterRecorder::new();
+        rec.start(48000.0);
+        assert!(rec.is_recording());
+        *lock(&rec.buf) = vec![0.25, -0.25];
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = rec.buf.lock().unwrap();
+            panic!("poison");
+        });
+        let taken = rec.stop_take();
+        assert_eq!(taken, vec![0.25, -0.25]);
+        assert!(!rec.is_recording());
+        rec.start(f32::NAN);
+        assert!(rec.is_recording());
+        rec.stop_take();
+    }
 }

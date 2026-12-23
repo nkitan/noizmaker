@@ -5,11 +5,31 @@ mod builtin_pads;
 mod ipc;
 mod storage;
 
+use std::sync::atomic::Ordering;
+use std::sync::{Mutex, MutexGuard};
 use tauri::{Emitter, Manager};
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn pad_mode(mode: &str) -> midi_mk4::PadMode {
+    match mode {
+        "sampler" => midi_mk4::PadMode::Sampler,
+        "sequencer" => midi_mk4::PadMode::Sequencer,
+        _ => midi_mk4::PadMode::Looper,
+    }
+}
 
 fn main() {
     let (tel_tx, tel_rx) = rtrb::RingBuffer::<protocol::TelemetryFrame>::new(256);
-    let host = audio_host::AudioHostHandle::spawn();
+    let host = match audio_host::AudioHostHandle::spawn() {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("[audio] failed to start audio host: {e}");
+            return;
+        }
+    };
     if let Err(e) = host.start(audio_host::AudioSettings::default(), tel_tx) {
         eprintln!(
             "[audio] start failed: {e} (UI will still load; pick a device in Audio Settings)"
@@ -34,97 +54,118 @@ fn main() {
         }),
         settings: std::sync::Mutex::new(audio_host::AudioSettings::default()),
         telemetry_rx: std::sync::Mutex::new(Some(tel_rx)),
+        shutdown: std::sync::atomic::AtomicBool::new(false),
     };
 
-    tauri::Builder::default()
+    let run_result = tauri::Builder::default()
         .manage(state)
         .setup(|app| {
             // Telemetry pump: drain ring (owned by state) -> "telemetry" events @ ~60Hz.
             let handle = app.handle().clone();
-            std::thread::spawn(move || {
-                let st = handle.state::<ipc::AppState>();
-                loop {
-                    let mut frames = Vec::new();
-                    {
-                        let mut rxg = st.telemetry_rx.lock().unwrap();
-                        if let Some(rx) = rxg.as_mut() {
-                            while let Ok(f) = rx.pop() {
-                                frames.push(f);
-                            }
+            let _ = std::thread::Builder::new()
+                .name("telemetry-pump".into())
+                .spawn(move || {
+                    let st = handle.state::<ipc::AppState>();
+                    loop {
+                        if st.shutdown.load(Ordering::Relaxed) {
+                            break;
                         }
-                    }
-                    if let Some(f) = frames.pop() {
-                        let _ = handle.emit("telemetry", &f);
-                        sync_hardware_leds(&st, &f);
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(30));
-                }
-            });
-            // Hot-plug watcher: (re)connect the Launchkey whenever it appears;
-            // on disappearance, drop the driver and stop stuck audio.
-            let handle2 = app.handle().clone();
-            std::thread::spawn(move || {
-                let st = handle2.state::<ipc::AppState>();
-                let mut missing = 0u32;
-                loop {
-                    std::thread::sleep(std::time::Duration::from_millis(1500));
-                    let connected = st.midi.lock().map(|g| g.is_some()).unwrap_or(false);
-                    if connected {
-                        // Disconnect detection: port vanished twice in a row.
-                        let present = midi_mk4::scan_ports().iter().any(|n| n.to_ascii_lowercase().contains("launchkey"));
-                        if present {
-                            missing = 0;
-                            continue;
-                        }
-                        missing += 1;
-                        if missing < 2 {
-                            continue;
-                        }
-                        missing = 0;
-                        let driver = { st.midi.lock().map(|mut g| g.take()).ok().flatten() };
-                        drop(driver);
-                        // Unplug must not leave a drone/pattern running.
-                        st.host.send_cmd(protocol::AudioCommand::AllNotesOff);
-                        st.host.send_cmd(protocol::AudioCommand::SetPlaying { playing: false });
-                        if std::env::var_os("NOIZMAKER_MIDI_DEBUG").is_some() {
-                            eprintln!("[midi] controller gone: driver dropped, notes off, transport stopped");
-                        }
-                        continue;
-                    }
-                    {
-                        let host = st.host.clone();
-                        let (mtx, mrx) = std::sync::mpsc::channel();
-                        std::thread::spawn(move || {
-                            while let Ok(c) = mrx.recv() {
-                                host.send_cmd(c);
-                            }
-                        });
-                        if let Ok(d) = midi_mk4::Launchkey::connect(mtx) {
-                            if let Ok(mut g) = st.midi.lock() {
-                                if g.is_none() {
-                                    let mode = st.midi_mode.lock().unwrap().clone();
-                                    let mut d = d;
-                                    d.set_mode(match mode.as_str() {
-                                        "sampler" => midi_mk4::PadMode::Sampler,
-                                        "sequencer" => midi_mk4::PadMode::Sequencer,
-                                        _ => midi_mk4::PadMode::Looper,
-                                    });
-                                    *g = Some(d);
-                                    // Kill any voices the plug-in burst may
-                                    // have stuck before the driver gated it,
-                                    // plus a delayed pass for late bursts.
-                                    st.host.send_cmd(protocol::AudioCommand::AllNotesOff);
-                                    let host2 = st.host.clone();
-                                    std::thread::spawn(move || {
-                                        std::thread::sleep(std::time::Duration::from_millis(1800));
-                                        host2.send_cmd(protocol::AudioCommand::AllNotesOff);
-                                    });
+                        let mut frames = Vec::new();
+                        {
+                            let mut rxg = lock(&st.telemetry_rx);
+                            if let Some(rx) = rxg.as_mut() {
+                                while let Ok(f) = rx.pop() {
+                                    frames.push(f);
                                 }
                             }
                         }
+                        if let Some(f) = frames.pop() {
+                            let _ = handle.emit("telemetry", &f);
+                            sync_hardware_leds(&st, &f);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(30));
                     }
-                }
-            });
+                });
+            // Hot-plug watcher: (re)connect the Launchkey whenever it appears;
+            // on disappearance, drop the driver and stop stuck audio.
+            let handle2 = app.handle().clone();
+            let _ = std::thread::Builder::new()
+                .name("midi-hotplug".into())
+                .spawn(move || {
+                    let st = handle2.state::<ipc::AppState>();
+                    let mut missing = 0u32;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(1500));
+                        if st.shutdown.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let connected = lock(&st.midi).is_some();
+                        if connected {
+                            // Disconnect detection: port vanished twice in a row.
+                            let present = midi_mk4::scan_ports()
+                                .iter()
+                                .any(|n| n.to_ascii_lowercase().contains("launchkey"));
+                            if present {
+                                missing = 0;
+                                continue;
+                            }
+                            missing += 1;
+                            if missing < 2 {
+                                continue;
+                            }
+                            missing = 0;
+                            let driver = lock(&st.midi).take();
+                            if let Some(d) = driver {
+                                d.shutdown();
+                            }
+                            // Unplug must not leave a drone/pattern running.
+                            st.host.send_cmd(protocol::AudioCommand::AllNotesOff);
+                            st.host
+                                .send_cmd(protocol::AudioCommand::SetPlaying { playing: false });
+                            if std::env::var_os("NOIZMAKER_MIDI_DEBUG").is_some() {
+                                eprintln!("[midi] controller gone: driver dropped, notes off, transport stopped");
+                            }
+                            continue;
+                        }
+                        let (mtx, mrx) = std::sync::mpsc::channel();
+                        let Ok(mut d) = midi_mk4::Launchkey::connect(mtx) else {
+                            continue;
+                        };
+                        let host = st.host.clone();
+                        if let Err(e) = std::thread::Builder::new()
+                            .name("midi-forwarder".into())
+                            .spawn(move || {
+                                while let Ok(c) = mrx.recv() {
+                                    host.send_cmd(c);
+                                }
+                            })
+                        {
+                            eprintln!("[midi] forwarder spawn failed: {e}");
+                            d.shutdown();
+                            continue;
+                        }
+                        let mut g = lock(&st.midi);
+                        if g.is_none() {
+                            let mode = lock(&st.midi_mode).clone();
+                            d.set_mode(pad_mode(&mode));
+                            *g = Some(d);
+                            drop(g);
+                            // Kill any voices the plug-in burst may have stuck
+                            // before the driver gated it, plus a delayed pass.
+                            st.host.send_cmd(protocol::AudioCommand::AllNotesOff);
+                            let host2 = st.host.clone();
+                            let _ = std::thread::Builder::new()
+                                .name("midi-notes-off".into())
+                                .spawn(move || {
+                                    std::thread::sleep(std::time::Duration::from_millis(1800));
+                                    host2.send_cmd(protocol::AudioCommand::AllNotesOff);
+                                });
+                        } else {
+                            drop(g);
+                            d.shutdown();
+                        }
+                    }
+                });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -150,17 +191,19 @@ fn main() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
                 let st = window.state::<ipc::AppState>();
-                let driver = {
-                    let mut g = st.midi.lock().unwrap();
-                    g.take()
-                };
+                st.shutdown.store(true, Ordering::Relaxed);
+                let driver = lock(&st.midi).take();
                 if let Some(d) = driver {
                     d.shutdown();
                 }
+                st.host.stop();
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .run(tauri::generate_context!());
+    if let Err(e) = run_result {
+        eprintln!("[app] error while running tauri application: {e}");
+        std::process::exit(1);
+    }
 }
 
 /// Mirror engine state onto the 16 pads (Looper mode: tracks; Sampler: pad loaded/trig;
@@ -168,8 +211,9 @@ fn main() {
 /// pulse=recording red, dim amber=muted — channels 1/2/3 per MK4 spec.
 fn sync_hardware_leds(state: &ipc::AppState, f: &protocol::TelemetryFrame) {
     use protocol::LoopState;
-    let mode = state.midi_mode.lock().unwrap().clone();
-    if let Ok(mut g) = state.midi.lock() {
+    let mode = lock(&state.midi_mode).clone();
+    {
+        let mut g = lock(&state.midi);
         if let Some(d) = g.as_mut() {
             // Keep hardware button state (Shift+Play toggle, Track </>,
             // pad-bank channel) identical to the engine's real state.

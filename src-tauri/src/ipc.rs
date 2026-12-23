@@ -14,6 +14,7 @@ pub struct AppState {
     pub sample_names: Mutex<Vec<String>>,
     pub settings: Mutex<AudioSettings>,
     pub telemetry_rx: Mutex<Option<rtrb::Consumer<protocol::TelemetryFrame>>>,
+    pub shutdown: std::sync::atomic::AtomicBool,
 }
 
 pub fn send(state: &AppState, cmd: AudioCommand) {
@@ -470,19 +471,27 @@ fn pad_mode(mode: &str) -> Result<midi_mk4::PadMode, String> {
 pub fn connect_hardware(state: State<'_, AppState>) -> Result<Value, String> {
     // MIDI driver pushes into the same mpsc the host forwarder drains:
     let (midi_tx, midi_rx) = mpsc::channel::<AudioCommand>();
+    let mut driver = midi_mk4::Launchkey::connect(midi_tx)?;
+    // Only spawn the forwarder after connect succeeds; on failure the sender
+    // and receiver drop together without leaking a thread.
     let host = state.host.clone();
-    std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("midi-forwarder".into())
         .spawn(move || {
             while let Ok(c) = midi_rx.recv() {
                 host.send_cmd(c);
             }
         })
-        .map_err(|e| format!("spawn midi forwarder: {e}"))?;
-    let mut driver = midi_mk4::Launchkey::connect(midi_tx)?;
+    {
+        driver.shutdown();
+        return Err(format!("spawn midi forwarder: {e}"));
+    }
     // Apply the UI's current pad mode (driver defaults to Looper otherwise).
     let mode = lock(&state.midi_mode).clone();
-    driver.set_mode(pad_mode(&mode)?);
+    if let Err(e) = pad_mode(&mode).map(|m| driver.set_mode(m)) {
+        driver.shutdown();
+        return Err(e);
+    }
     *lock(&state.midi) = Some(driver);
     state.host.send_cmd(protocol::AudioCommand::AllNotesOff);
     {
